@@ -1,7 +1,7 @@
 import type { RefObject } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Chain } from '../../../data';
-import type { Scenario } from '../../../model';
+import type { Scenario, TouchMonth } from '../../../model';
 import { type Domain, pixelToValue } from '../../chart/scale';
 import { useChartGestures } from '../../components/useChartGestures';
 import { useMediaQuery } from '../../components/useMediaQuery';
@@ -103,6 +103,8 @@ export function PnlPlot(p: {
   /** 板の X₀（足 0 本でも板があれば決まる。無ければ NaN）。空の格子の横軸に使う（#111） */
   boardX0: number;
   chain: Chain | null;
+  /** 到達確率の σ を取る板の限月（#399。十字線の値の到達確率の行） */
+  touchMonths: readonly TouchMonth[];
   scenario: Scenario;
   legs: readonly UiLeg[];
   legCount: number;
@@ -205,12 +207,14 @@ export function PnlPlot(p: {
               ...callLabels.map((l) => l.box),
               ...labels.map(markLabelBox),
             ],
+            touchMonths: p.touchMonths,
           })
         : null,
     [
       crossOn,
       cursor,
       base,
+      p.touchMonths,
       scenario,
       model,
       p.width,
@@ -826,6 +830,11 @@ export function PnlPlot(p: {
                     y={it.y}
                   >
                     {it.text}
+                  </text>
+                ))}
+                {cross.read.touch?.rows.map((r, i) => (
+                  <text key={`xt${i}`} class="xh-touch" x={cross.read.textX} y={r.y}>
+                    {r.text}
                   </text>
                 ))}
                 {cross.read.close && (

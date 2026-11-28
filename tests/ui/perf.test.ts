@@ -146,7 +146,7 @@ import {
 } from '../../ui/view/stage';
 import { stepBy } from '../../ui/view/stepper';
 import { tabsModel } from '../../ui/view/tabs';
-import { M1, M2, makeMarket } from '../support/market';
+import { M1, M2, makeMarket, touchMonthsOfMarket } from '../support/market';
 import { BUDGET_MS, expectWithinBudget, RECORD_RUNS, record } from '../support/perf';
 import { PERF_LEGS } from '../support/perfPosition';
 import { barsAt, jst } from '../support/synthIv';
@@ -330,7 +330,10 @@ describe('性能（#52 AC-10: 長押しドラッグの 1 フレーム）', () =>
  * （PnlPlot の useMemo）。十字線の表示モデル（3 本の値 = 足 10 本の評価 × 2 + 満期、札・読み取りの置き場所）だけを測る。
  */
 describe('性能（#201 十字線の 1 フレーム）', () => {
-  const { ctx, rows } = makeMarket();
+  const market = makeMarket();
+  const { ctx, rows } = market;
+  // 到達確率の行（#399）も十字線の 1 フレームに入る
+  const touchMonths = touchMonthsOfMarket(market);
   const legs = preparePosition(PERF_LEGS, ctx);
   const board = {
     months: [
@@ -363,8 +366,9 @@ describe('性能（#201 十字線の 1 フレーム）', () => {
       width: 1068,
       height: 296,
       obstacles: [{ x0: 900, x1: 1060, y0: 100, y1: 116 }],
+      touchMonths,
     });
-    return (c?.read.items.length ?? 0) + (c?.dots.length ?? 0);
+    return (c?.read.items.length ?? 0) + (c?.dots.length ?? 0) + (c?.read.touch ? 1 : 0);
   }
 
   it(`十字線の表示モデル（足 10 本）が ${BUDGET_MS} ms 以内（30 回の最小値）`, () => {
@@ -857,7 +861,9 @@ describe('性能（#22 AC8: ピン 3 本）', () => {
  * 表示モデル + 舞台の付属（ハンドル・塗り・足マーカー・ラベルの退避）+ 交点 + 指標 + 読み取り。
  */
 describe('性能（#82 AC-8: 舞台の 1 フレーム）', () => {
-  const { ctx, rows } = makeMarket();
+  const market = makeMarket();
+  const { ctx, rows } = market;
+  const touchMonths = touchMonthsOfMarket(market);
   const legs = preparePosition(PERF_LEGS, ctx);
   const uiLegs: UiLeg[] = PERF_LEGS.map((leg, i) => ({ id: i + 1, leg, marks: [] }));
   const board = {
@@ -890,7 +896,7 @@ describe('性能（#82 AC-8: 舞台の 1 フレーム）', () => {
     const h = stageHandle(m, marks);
     const fill = stageFill(m);
     const ms = legMarkers(uiLegs, base, m, { selected: 1, drag: null });
-    const r = readoutModel({ base, metrics: mm, scenario });
+    const r = readoutModel({ base, metrics: mm, scenario, touchMonths });
     const items = bigReadout(r, base?.ctx.evalTime ?? null);
     return (
       m.lines.length +

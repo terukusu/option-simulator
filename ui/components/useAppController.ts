@@ -129,6 +129,7 @@ import { clampDXInput, evalTimeTargets } from '../view/scenario';
 import { scenarioAtmMark } from '../view/scenarioAtm';
 import type { SmileEffBase } from '../view/smileEff';
 import { openInNewTabError, tabsModel } from '../view/tabs';
+import { touchMonthsOf } from '../view/touch';
 import { useJsccFactors } from './useJsccFactors';
 import { useJsccScenarios } from './useJsccScenarios';
 import type { MarginLineInput } from './useMarginLine';
@@ -552,10 +553,12 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     () => metricsModel({ base: pnlBase, scenario: state.scenario, unit: state.metricsUnit }),
     [pnlBase, state.scenario, state.metricsUnit],
   );
-  // 読み取りの帯（シナリオ点の値。指標の値 + 満期・今日の 2 回の評価。#52）
+  // 到達確率の σ を取る板の限月（#399。板・ATM の基準が変わったときだけ）
+  const touchMonths = useMemo(() => touchMonthsOf(chain, atmBasis), [chain, atmBasis]);
+  // 読み取りの帯（シナリオ点の値。指標の値 + 満期・今日の 2 回の評価。#52）+ 到達確率の行（#399）
   const readout = useMemo(
-    () => readoutModel({ base: pnlBase, metrics, scenario: state.scenario }),
-    [pnlBase, metrics, state.scenario],
+    () => readoutModel({ base: pnlBase, metrics, scenario: state.scenario, touchMonths }),
+    [pnlBase, metrics, state.scenario, touchMonths],
   );
   // デルタヘッジ（足・目標・評価点・限月の変更ごと。シナリオは評価点がシナリオ時点のときだけ効く）
   const { hedge, scenario } = state;
@@ -1211,6 +1214,7 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     holdMapInput,
     replayInput,
     readout,
+    touchMonths,
     hedgeView,
     targets,
     onZoom,

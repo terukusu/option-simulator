@@ -22,7 +22,8 @@ import {
   pnlTapCursor,
 } from '../../ui/view/pnlCrosshair';
 import { labelWidth } from '../../ui/view/scenarioMarks';
-import { M1, M2, makeMarket } from '../support/market';
+import { touchLine } from '../../ui/view/touch';
+import { M1, M2, makeMarket, touchMonthsOfMarket } from '../support/market';
 import { PERF_LEGS } from '../support/perfPosition';
 
 /** #201: 損益グラフの十字線（純関数）。合成の板・架空の値。 */
@@ -401,5 +402,114 @@ describe('cursorAfterTurn（#348: 向きが変わったら十字線を消す。�
   it('null は null', () => {
     expect(cursorAfterTurn(null, false, true)).toBeNull();
     expect(cursorAfterTurn(null, true, true)).toBeNull();
+  });
+});
+
+describe('到達確率の行（#399）', () => {
+  const months = touchMonthsOfMarket(makeMarket());
+  const crossT = (chart: PnlChartModel, cursor: PnlCursor, sc: Scenario, w = 900, h = 420) =>
+    pnlCrosshair({ base, scenario: sc, chart, cursor, width: w, height: h, touchMonths: months });
+
+  it('d > 0 で線の行の下に `d 日以内に触れる N% · d 日後に外 M%`（縦線の X・d = chart.days）、箱に入る', () => {
+    for (const { width, height } of SIZES) {
+      const sc: Scenario = { ...ZERO_SCENARIO, days: 3 };
+      const chart = chartOf(sc, width, height);
+      const raw = x0 * 0.97;
+      const r = crossT(chart, { x: raw, y: midY(chart), pinned: true }, sc, width, height);
+      if (!r) throw new Error('十字線が無い');
+      expect(r.read.touch?.text).toBe(touchLine(base, months, chart.days, r.x));
+      expect(r.read.touch?.text).toMatch(/^3 日以内に触れる \d+% · 3 日後に外 \d+%$/);
+      // 線の行の次の行・箱の内側
+      const last = r.read.items[r.read.items.length - 1];
+      expect(r.read.touch?.y).toBeCloseTo((last?.y ?? 0) + 14, 6);
+      const { box } = r.read;
+      const tRows = r.read.touch?.rows ?? [];
+      // 広い描画域は 1 行、狭い（300px）× ありでは 2 行に割る
+      expect(tRows.map((t) => t.text).join(' · ')).toBe(r.read.touch?.text);
+      expect(box.y1 - box.y0).toBeCloseTo((r.read.items.length + tRows.length) * 14 + 8, 6);
+      expect((tRows[tRows.length - 1]?.y ?? 0) + 7).toBeLessThanOrEqual(box.y1 + 1e-9);
+      const tw = Math.max(...tRows.map((t) => labelWidth(t.text) * 1.1));
+      expect(box.x1 - box.x0).toBeGreaterThanOrEqual(tw + 8);
+    }
+  });
+
+  it('縦線が X₀ と同じなら 100%（外は出さない）', () => {
+    const sc: Scenario = { ...ZERO_SCENARIO, days: 3 };
+    const chart = chartOf(sc, 900, 420);
+    const r = pnlCrosshair({
+      base: { ...base, ctx: { ...base.ctx, x0: Math.round(x0 / 10) * 10 } },
+      scenario: sc,
+      chart,
+      cursor: { x: Math.round(x0 / 10) * 10, y: midY(chart), pinned: false },
+      width: 900,
+      height: 420,
+      touchMonths: months,
+    });
+    expect(r?.read.touch?.text).toBe('3 日以内に触れる 100%');
+  });
+
+  it('d = 0・限月を渡さない・σ を取る限月の SQ を越える d では行が出ない（箱は線の行だけ）', () => {
+    // 足の SQ（d の上限）が板の限月より先の作業: 2 限月の足 + σ の限月が 1 限月だけ（2 限月の SQ を越えるのと同じ beyond_expiry）
+    const wide = pnlDomains(board, preparePosition(PERF_LEGS, ctx), ctx) as PnlBase;
+    const cases: Array<[PnlBase, Scenario, typeof months | undefined]> = [
+      [base, { ...ZERO_SCENARIO, dSigma: 2 }, months],
+      [base, { ...ZERO_SCENARIO, days: 3 }, undefined],
+      [base, { ...ZERO_SCENARIO, days: 3 }, []],
+      [wide, { ...ZERO_SCENARIO, days: M1.days + 5 }, months.slice(0, 1)],
+    ];
+    for (const [b, sc, m] of cases) {
+      const chart = pnlChartModel({
+        base: b,
+        scenario: sc,
+        viewport: null,
+        pnlY: DEFAULT_PNL_Y,
+        plotWidth: 900 - PNL_MARGIN.left - PNL_MARGIN.right,
+        plotHeight: 420 - PNL_MARGIN.top - PNL_MARGIN.bottom,
+      });
+      const r = pnlCrosshair({
+        base: b,
+        scenario: sc,
+        chart,
+        cursor: { x: x0 * 0.97, y: midY(chart), pinned: false },
+        width: 900,
+        height: 420,
+        ...(m ? { touchMonths: m } : {}),
+      });
+      if (!r) throw new Error('十字線が無い');
+      expect(r.read.touch).toBeNull();
+      expect(r.read.box.y1 - r.read.box.y0).toBeCloseTo(r.read.items.length * 14 + 8, 6);
+    }
+  });
+
+  it('360px の描画域で d が小数 2 桁・× あり（pinned）でも箱は描画域の内側（入らなければ「触れる」「外」の 2 行）', () => {
+    const width = 330;
+    const height = 220;
+    const sc: Scenario = { ...ZERO_SCENARIO, days: 2.35 };
+    const chart = chartOf(sc, width, height);
+    const { plot } = chart;
+    const [lo, hi] = chart.domain;
+    let split = 0;
+    for (const fx of [0.05, 0.3, 0.5, 0.7, 0.95]) {
+      for (const fy of [0.2, 0.8]) {
+        const y = chart.yDomain[0] + (chart.yDomain[1] - chart.yDomain[0]) * fy;
+        const r = crossT(chart, { x: lo + (hi - lo) * fx, y, pinned: true }, sc, width, height);
+        if (!r?.read.touch) throw new Error('到達確率の行が無い');
+        const { box, touch } = r.read;
+        expect(box.x0).toBeGreaterThanOrEqual(plot.left);
+        expect(box.x1).toBeLessThanOrEqual(plot.left + plot.width);
+        // 1 行で入らない幅なら 2 行に割る（同じ文の部分）
+        const one = labelWidth(touch.text) * 1.1 + 8 + 16;
+        if (one > plot.width - 8) {
+          split++;
+          expect(touch.rows.map((t) => t.text)).toEqual(touch.text.split(' · '));
+          expect(touch.rows[0]?.text).toMatch(/^2\.35 日以内に触れる (\d+|<1|>99)%$/);
+        } else expect(touch.rows.map((t) => t.text)).toEqual([touch.text]);
+        expect(box.y1 - box.y0).toBeCloseTo((r.read.items.length + touch.rows.length) * 14 + 8, 6);
+        const last = touch.rows[touch.rows.length - 1];
+        expect((last?.y ?? 0) + 7).toBeLessThanOrEqual(box.y1 + 1e-9);
+      }
+    }
+    // この幅では 1 行の `2.35 日以内に触れる … · 2.35 日後に外 …` + × は入らないので、割った場合を通っている
+    expect(split).toBeGreaterThan(0);
   });
 });

@@ -23,4 +23,5 @@ export * from './smile';
 export * from './technicals';
 export * from './tick';
 export * from './time';
+export * from './touchProbability';
 export * from './types';
