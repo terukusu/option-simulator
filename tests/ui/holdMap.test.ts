@@ -51,6 +51,7 @@ import {
   holdMapSummary,
   holdMapTitle,
   holdMapWait,
+  holdMapWorstLoss,
 } from '../../ui/view/holdMap';
 import { pnlDomains } from '../../ui/view/pnlChart';
 import { M1, M2, makeMarket, quoteOf } from '../support/market';
@@ -533,6 +534,30 @@ describe('#180 許容損失の境目', () => {
     const plot = holdMapPlot(RESULT, MOVES, 600, LOSS);
     const xh = holdMapCrosshair(plot, RESULT, plot.left + 5, plot.bottom - 5, MOVES, 'yen', LOSS);
     expect(xh?.readout).toMatch(/· 損益 [+−]?[\d,]+ 円 · (許容内|許容損失超|追証)$/);
+  });
+});
+
+describe('#400 許容損失のレールの範囲', () => {
+  it('マップの最悪の損失は損益の有限の最小の符号反転（0 未満にしない・NaN を飛ばす）', () => {
+    const result = resultFor(60_000_000);
+    let min = Number.POSITIVE_INFINITY;
+    for (const col of result.pnls) for (const v of col) if (Number.isFinite(v) && v < min) min = v;
+    expect(min).toBeLessThan(0);
+    expect(holdMapWorstLoss(result)).toBe(-min);
+    const nan = (n: number) => Float64Array.from({ length: n }, () => Number.NaN);
+    const of = (cols: Float64Array[]): HoldMapResult => ({ ...result, pnls: cols });
+    // NaN を飛ばす
+    expect(holdMapWorstLoss(of([Float64Array.from([Number.NaN, -300_000, 50_000]), nan(3)]))).toBe(
+      300_000,
+    );
+    // 損失が無い・全部 NaN・空は 0
+    expect(holdMapWorstLoss(of([Float64Array.from([0, 120_000])]))).toBe(0);
+    expect(holdMapWorstLoss(of([nan(4)]))).toBe(0);
+    expect(holdMapWorstLoss(of([]))).toBe(0);
+    // −∞ は有限でないので飛ばす
+    expect(holdMapWorstLoss(of([Float64Array.from([Number.NEGATIVE_INFINITY, -1_000])]))).toBe(
+      1_000,
+    );
   });
 });
 

@@ -228,6 +228,8 @@ describe('証拠金の欄（#131）', () => {
     expect(notes).toContain('未確認');
     expect(notes).toContain('JSCC');
     expect(notes).not.toContain('仮置き');
+    // #400: 追証マップの許容損失のレールと同じ値
+    expect(notes).toContain('許容損失のレール');
   });
 });
 

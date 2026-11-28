@@ -380,8 +380,9 @@ table.tail.margin-tail td small.call {
 }
 
 /* 見本の枠の線種でも区別する（#259 H-4。色だけに頼らない）: 許容内 = 点線、許容損失超 = 破線（その境目の線と同じ）、
-   追証 = 実線（その境目の線と同じ） */
-.hm-sw {
+   追証 = 実線（その境目の線と同じ）。見本は ::before（#400: 文字の行の箱に入れない） */
+.hm-key::before {
+  content: "";
   flex: none;
   box-sizing: border-box;
   width: 12px;
@@ -390,21 +391,81 @@ table.tail.margin-tail td small.call {
   border-radius: 2px;
 }
 
-.hm-sw.hm-ok {
+.hm-key.hm-ok::before {
   background: var(--gain-fill);
   border-color: var(--gain);
   border-style: dotted;
 }
 
-.hm-sw.hm-loss {
+.hm-key.hm-loss::before {
   background: var(--warn-fill);
   border-color: var(--warn);
   border-style: dashed;
 }
 
-.hm-sw.hm-call {
+.hm-key.hm-call::before {
   background: color-mix(in srgb, var(--loss-fill) 50%, transparent);
   border-color: var(--loss);
+}
+
+/* 許容損失のレール（#400）: 描画域の下の 1 行。左にラベル、レールは残りの幅（つまみ・吹き出しは IV レール・時間レールと
+   共通の規則 = stage.css）。縦のスワイプはパネルのスクロールに通す（pan-y） */
+.hm-rail {
+  display: flex;
+  /* ラベルはトラック（上から 13px が中心）の高さにそろえる */
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-3);
+}
+
+.hm-rail-lbl {
+  flex: none;
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  line-height: 26px;
+  white-space: nowrap;
+}
+
+.lossrail {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  outline: none;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: ew-resize;
+}
+
+.lossrail[aria-disabled="true"] {
+  cursor: default;
+}
+
+.lossrail .track {
+  fill: var(--s3);
+}
+
+.lossrail[aria-disabled="true"] .track {
+  opacity: 0.5;
+}
+
+/* 許容損失の境目（破線）・許容損失超のマスと同じ色 */
+.lossrail .fillbar {
+  fill: var(--warn);
+  opacity: 0.7;
+}
+
+.lossrail .mtxt {
+  fill: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  dominant-baseline: central;
+}
+
+.lossrail .mtxt.end {
+  text-anchor: end;
 }
 
 .hm-readout {

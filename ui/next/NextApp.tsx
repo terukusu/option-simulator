@@ -257,6 +257,12 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   const holdNoCapital = (c.marginView?.capital ?? null) === null;
   const holdDays = c.metrics.days;
   const holdAllowedLoss = allowedLossOf(userPrefs.prefs.margin);
+  // 許容損失のレール（#400）: 値は設定そのもの（allowed_loss_yen。null = 未設定）
+  const { setMargin } = userPrefs;
+  const onHoldAllowedLoss = useCallback(
+    (v: number | null) => setMargin({ allowedLossYen: v }),
+    [setMargin],
+  );
   const hold = useMemo<HoldBundle>(
     () => ({
       open: holdOpen,
@@ -268,6 +274,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
       dXRatio: holdDXRatio,
       days: holdDays,
       allowedLoss: holdAllowedLoss,
+      onAllowedLoss: onHoldAllowedLoss,
     }),
     [
       holdOpen,
@@ -279,6 +286,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
       holdDXRatio,
       holdDays,
       holdAllowedLoss,
+      onHoldAllowedLoss,
     ],
   );
   // 過去の急落の再生（#307）: 道筋は読めた日次の値（追証マップと同じ 1 回の読み込み）・選んだ出来事・nonTradingDays から。

@@ -180,6 +180,21 @@ export interface HoldMapResult {
   pnls: Float64Array[];
 }
 
+/**
+ * マップの最悪の損失（円。#400 の許容損失のレールの右端）: 損益（d の時点）の有限の値の最小の符号を反転したもの。
+ * 損失が無い・有限の値が無ければ 0
+ */
+export function holdMapWorstLoss(result: HoldMapResult): number {
+  let min = 0;
+  for (const col of result.pnls) {
+    for (let j = 0; j < col.length; j++) {
+      const v = col[j] as number;
+      if (Number.isFinite(v) && v < min) min = v;
+    }
+  }
+  return min < 0 ? -min : 0;
+}
+
 /** マップ全体（余力と損益）を一度に作る（テスト・計測用。画面は useHoldMap が列ごとに回す） */
 export function holdMapResultOf(input: HoldMapInput, axes: HoldMapAxes): HoldMapResult {
   const calc = holdMapCalcOf(input);

@@ -203,6 +203,12 @@
 //                                          操作行とその中の要素が切れない・タグが行の箱の中・行の高さ 48px・銘柄の 1 行目と 2 行目の
 //                                          左端が揃う・銘柄の欄の中（タグを除く）に枠線と内側の余白が無い・タグ 2 つの行使価格を 1 本以上
 //                                          選んだ。ほかの振り分けの引数（--flows・--parts・--land・--zoom など）とは一緒に使えない（エラーで止める）
+//   --loss-rail                            #400 の追証マップの許容損失のレールの項目だけ: 360×780（タッチ・指標 full）・1440×900
+//                                          （マウス）× ダーク / ライトで、未設定 = なし・タップで置く（端末の設定の allowed_loss_yen が
+//                                          aria-valuenow と同じ・破線と凡例）・ドラッグの途中は設定が変わらず破線が動き、離すと書く・→ で
+//                                          +1 刻み・Home とダブルクリック / ダブルタップで外す・設定の欄が同じ値・（タッチ）縦のスワイプで
+//                                          パネルがスクロールして値は変わらない・レールの行が切れない・ページの縦・横スクロール 0px。
+//                                          ほかの振り分けの引数とは一緒に使えない（エラーで止める）
 //   --cross                                #217 の十字線の項目だけ（既定の検査・--flows とも。--flows は #201・#130・#207 のタッチの流れも。手元の確かめ用）
 //   --back                                 #320 の戻るの項目だけ（--flows にも入る）: 390×844・1440×900 で、設定・保存一覧・ⓘ の吹き出し・
 //                                          ⋯ のメニュー・説明カード・（PC）パレットを開く → 戻る 1 回でそれだけ閉じ URL・フォーカスが Esc と同じ、
@@ -330,6 +336,7 @@ const known = new Set([
   '--land',
   '--zoom',
   '--smile-act',
+  '--loss-rail',
 ]);
 for (const a of args) {
   if (a.startsWith('--') && !known.has(a)) {
@@ -365,6 +372,7 @@ const targetsOnly = flag('--targets');
 const landOnly = flag('--land');
 const zoomOnly = flag('--zoom');
 const smileActOnly = flag('--smile-act');
+const lossRailOnly = flag('--loss-rail');
 if (zoomOnly && (flows || landOnly || parts)) {
   // 拡大の状態はほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#328）
   console.error('--zoom は --flows・--land・--parts と一緒に使えない');
@@ -388,6 +396,11 @@ const smileActOthers = [
   ['--import', importOnly],
   ['--back', backOnly],
 ].filter(([, on]) => on);
+if (lossRailOnly && (smileActOnly || smileActOthers.length)) {
+  // ほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#400。--smile-act と同じ）
+  console.error('--loss-rail はほかの振り分けの引数と一緒に使えない');
+  process.exit(2);
+}
 if (smileActOnly && smileActOthers.length) {
   // ほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#364。--zoom と同じ）
   console.error(`--smile-act は ${smileActOthers.map(([n]) => n).join('・')} と一緒に使えない`);
@@ -2182,6 +2195,358 @@ async function marginAll() {
 }
 const marginStats = { pass: 0, total: 0 };
 const marginLineStats = { pass: 0, total: 0 };
+
+/**
+ * #400 追証マップの許容損失のレール（--loss-rail）: 資金あり・売り 5 枚 × 360×780（タッチ・指標 full）・1440×900（マウス）×
+ * ダーク / ライト。(a) 未設定 = aria-valuenow 0・`許容損失 なし`・破線なし (b) タップ（クリック）で置く → 端末の設定の
+ * allowed_loss_yen = aria-valuenow・破線と凡例 (c) ドラッグの途中は設定が変わらず破線の d が変わり、離すと書く (d) → で増えて書く
+ * (e) Home・ダブルクリック / ダブルタップで外す（キーが無い・破線なし）(f) ⋯ > 設定… の許容損失の欄が同じ値 (g)（タッチ）縦の
+ * スワイプでパネルがスクロールし値は変わらない (h) レールの行が切れない・ページの縦・横スクロール 0px（report）
+ */
+const lossRailStats = { pass: 0, total: 0 };
+async function lossRailAll() {
+  const RAIL = 'section.metrics .lossrail';
+  for (const { w, h, touch } of [
+    { w: 360, h: 780, touch: true },
+    { w: 1440, h: 900, touch: false },
+  ]) {
+    for (const theme of ['dark', 'light']) {
+      const ctx = await newContext(
+        { width: w, height: h },
+        {
+          [WORKSPACE_KEY]: sellFive,
+          [PREFS_KEY]: prefsText(theme, { capital_yen: MARGIN_CAPITAL }),
+        },
+        theme,
+        touch ? { hasTouch: true, isMobile: true } : {},
+      );
+      const page = await ctx.newPage();
+      await page.goto(pageUrl('next'));
+      await waitReady(page, 'next');
+      const lbl = `next ${theme} 許容損失のレール ${touch ? 'タッチ' : 'マウス'} ${w}x${h}`;
+      const results = [];
+      const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
+      const state = () =>
+        page.evaluate(
+          ({ rail, key }) => {
+            const el = document.querySelector(rail);
+            let saved;
+            try {
+              saved = JSON.parse(localStorage.getItem(key) ?? '{}').allowed_loss_yen;
+            } catch {
+              saved = 'broken';
+            }
+            const sec = document.querySelector('section.metrics');
+            return {
+              now: Number(el?.getAttribute('aria-valuenow')),
+              max: Number(el?.getAttribute('aria-valuemax')),
+              text: el?.getAttribute('aria-valuetext') ?? null,
+              disabled: el?.getAttribute('aria-disabled') === 'true',
+              saved: saved ?? null,
+              line: sec?.querySelector('.hm-svg .hm-loss-line')?.getAttribute('d') ?? null,
+              legend: !!sec?.querySelector('.hm-legend'),
+            };
+          },
+          { rail: RAIL, key: PREFS_KEY },
+        );
+      const box = async () => page.locator(RAIL).boundingBox();
+      const at = (b, f) => ({ x: b.x + 12 + (b.width - 24) * f, y: b.y + 13 });
+      const tapAt = async (pt) => {
+        if (touch) await page.touchscreen.tap(pt.x, pt.y);
+        else await page.mouse.click(pt.x, pt.y);
+        // タッチのダブルタップ（300ms）に数えない間を空ける
+        await page.waitForTimeout(touch ? 400 : 150);
+      };
+      const cdp = touch ? await ctx.newCDPSession(page) : null;
+      try {
+        if (touch && !(await setShell(page, 'metrics', 'full')))
+          throw new Error('画面の状態を作れない');
+        await holdScrollBottom(page);
+        await page.waitForTimeout(50);
+        await page.click('section.metrics .hm-toggle');
+        const ready = await page
+          .waitForFunction(
+            (rail) =>
+              !!document.querySelector(
+                'section.metrics .hm-svg .hm-ok, section.metrics .hm-svg .hm-call',
+              ) && document.querySelector(rail)?.getAttribute('aria-disabled') !== 'true',
+            RAIL,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false);
+        if (!ready) throw new Error('マップ・レールが出ない');
+        // レールを枠の中ほどへ（枠の scrollTop だけ動かす）
+        await page.evaluate((rail) => {
+          const host = document.querySelector('section.metrics .panel-body');
+          const el = document.querySelector(rail);
+          if (!host || !el) return;
+          const hr = host.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          host.scrollTop += r.top - (hr.top + hr.height / 2);
+        }, RAIL);
+        await twoFrames(page);
+        // (a)
+        const s0 = await state();
+        check(
+          '(a) 未設定 = なし・破線なし',
+          s0.now === 0 &&
+            s0.text === '許容損失 なし' &&
+            !s0.line &&
+            s0.max > 0 &&
+            s0.saved === null,
+          JSON.stringify(s0),
+        );
+        // (b)
+        let b = await box();
+        await tapAt(at(b, 0.4));
+        const s1 = await state();
+        check(
+          '(b) タップで置く・設定に書く・破線と凡例',
+          s1.now > 0 &&
+            s1.saved === s1.now &&
+            !!s1.line &&
+            s1.legend &&
+            s1.text?.startsWith('許容損失 ') &&
+            s1.text.endsWith(' 円'),
+          JSON.stringify({
+            now: s1.now,
+            saved: s1.saved,
+            text: s1.text,
+            line: !!s1.line,
+            legend: s1.legend,
+          }),
+        );
+        // (c)
+        b = await box();
+        const p0 = at(b, 0.4);
+        const p1 = at(b, 0.75);
+        let mid = null;
+        if (touch) {
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x: p0.x, y: p0.y }],
+          });
+          for (let i = 1; i <= 10; i++) {
+            await cdp.send('Input.dispatchTouchEvent', {
+              type: 'touchMove',
+              touchPoints: [{ x: p0.x + ((p1.x - p0.x) * i) / 10, y: p0.y }],
+            });
+            await page.waitForTimeout(16);
+          }
+          await twoFrames(page);
+          mid = await state();
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } else {
+          await page.mouse.move(p0.x, p0.y);
+          await page.mouse.down();
+          await page.mouse.move(p1.x, p1.y, { steps: 10 });
+          await twoFrames(page);
+          mid = await state();
+          await page.mouse.up();
+        }
+        await page.waitForTimeout(touch ? 400 : 150);
+        const s2 = await state();
+        check(
+          '(c) ドラッグの途中は設定が変わらず破線が動き、離すと書く',
+          mid.saved === s1.now &&
+            mid.now > s1.now &&
+            mid.line !== s1.line &&
+            s2.saved === s2.now &&
+            s2.now > s1.now,
+          JSON.stringify({ midNow: mid.now, midSaved: mid.saved, now: s2.now, saved: s2.saved }),
+        );
+        // (d)
+        await page.focus(RAIL);
+        await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(100);
+        const s3 = await state();
+        check(
+          '(d) → で増えて書く',
+          s3.now > s2.now && s3.saved === s3.now,
+          `${s2.now} → ${s3.now}（保存 ${s3.saved}）`,
+        );
+        // (e) Home
+        await page.keyboard.press('Home');
+        await page.waitForTimeout(100);
+        const s4 = await state();
+        check(
+          '(e) Home で外す',
+          s4.now === 0 && s4.saved === null && !s4.line,
+          JSON.stringify({ now: s4.now, saved: s4.saved }),
+        );
+        // (e) ダブルクリック / ダブルタップ
+        b = await box();
+        await tapAt(at(b, 0.5));
+        const s5 = await state();
+        // 置いた後の位置で（凡例はレールの下 = レールは動かないはず。動いていても押す所はレールの上）
+        const pd = at(await box(), 0.5);
+        check(
+          '(e) 置いてもレールが動かない',
+          Math.abs((await box()).y - b.y) < 0.5,
+          `${b.y} → ${(await box()).y}`,
+        );
+        if (touch) {
+          await page.touchscreen.tap(pd.x, pd.y);
+          await page.waitForTimeout(80);
+          await page.touchscreen.tap(pd.x, pd.y);
+        } else {
+          await page.mouse.dblclick(pd.x, pd.y);
+        }
+        await page.waitForTimeout(400);
+        const s6 = await state();
+        check(
+          `(e) ${touch ? 'ダブルタップ' : 'ダブルクリック'}で外す`,
+          s5.now > 0 && s6.now === 0 && s6.saved === null && !s6.line,
+          JSON.stringify({ before: s5.now, now: s6.now, saved: s6.saved }),
+        );
+        // (g) タッチの縦のスワイプ: パネルがスクロールし、値は変わらない
+        if (touch) {
+          await tapAt(at(b, 0.3));
+          const before = await state();
+          const top0 = await page.evaluate(
+            () => document.querySelector('section.metrics .panel-body')?.scrollTop ?? -1,
+          );
+          b = await box();
+          const ps = at(b, 0.3);
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x: ps.x, y: ps.y }],
+          });
+          for (let i = 1; i <= 12; i++) {
+            await cdp.send('Input.dispatchTouchEvent', {
+              type: 'touchMove',
+              touchPoints: [{ x: ps.x, y: ps.y + i * 10 }],
+            });
+            await page.waitForTimeout(16);
+          }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await page.waitForTimeout(500);
+          const top1 = await page.evaluate(
+            () => document.querySelector('section.metrics .panel-body')?.scrollTop ?? -1,
+          );
+          const after = await state();
+          check(
+            '(g) 縦のスワイプでパネルがスクロールし値は変わらない',
+            top0 > 0 &&
+              top1 < top0 - 20 &&
+              after.now === before.now &&
+              after.saved === before.saved,
+            `scrollTop ${Math.round(top0)} → ${Math.round(top1)}・値 ${before.now} → ${after.now}`,
+          );
+          // レビュー B-1: 300ms 以内の縦のスワイプ 2 回・タップの直後の縦のスワイプで、値（と設定）が消えない
+          const center = () =>
+            page.evaluate((rail) => {
+              const host = document.querySelector('section.metrics .panel-body');
+              const el = document.querySelector(rail);
+              if (!host || !el) return;
+              const hr = host.getBoundingClientRect();
+              const r = el.getBoundingClientRect();
+              host.scrollTop += r.top - (hr.top + hr.height / 2);
+            }, RAIL);
+          const swipe = async (pt, dy) => {
+            await cdp.send('Input.dispatchTouchEvent', {
+              type: 'touchStart',
+              touchPoints: [{ x: pt.x, y: pt.y }],
+            });
+            // 押した直後の時刻を返す（間 = 1 回目を離してから 2 回目を押すまで）
+            const pressed = Date.now();
+            for (let i = 1; i <= 5; i++) {
+              await cdp.send('Input.dispatchTouchEvent', {
+                type: 'touchMove',
+                touchPoints: [{ x: pt.x, y: pt.y + (dy * i) / 5 }],
+              });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            return pressed;
+          };
+          await center();
+          await page.waitForTimeout(400);
+          const g2a = await state();
+          const pg = at(await box(), 0.5);
+          // 間 = 1 回目の指を離してから 2 回目を押すまで（ダブルタップの判定と同じ間）
+          await swipe(pg, 50);
+          const t2 = Date.now();
+          const gap = (await swipe(pg, -50)) - t2;
+          await page.waitForTimeout(500);
+          const g2b = await state();
+          check(
+            '(g) 300ms 以内の縦のスワイプ 2 回で値が消えない',
+            gap < 300 && g2a.now > 0 && g2b.now === g2a.now && g2b.saved === g2a.saved,
+            `離してから次を押すまで ${gap}ms・値 ${g2a.now} → ${g2b.now}（保存 ${g2b.saved}）`,
+          );
+          await center();
+          await page.waitForTimeout(400);
+          const pt3 = at(await box(), 0.6);
+          await page.touchscreen.tap(pt3.x, pt3.y);
+          await page.waitForTimeout(100);
+          const g3a = await state();
+          await swipe(pt3, 50);
+          await page.waitForTimeout(500);
+          const g3b = await state();
+          check(
+            '(g) タップ（置く）の 100ms 後の縦のスワイプで値が消えない',
+            g3a.now > 0 && g3a.saved === g3a.now && g3b.now === g3a.now && g3b.saved === g3a.saved,
+            `値 ${g3a.now} → ${g3b.now}（保存 ${g3b.saved}）`,
+          );
+          await holdScrollBottom(page);
+        }
+        // (f) 設定の欄
+        await page.focus(RAIL);
+        await page.keyboard.press('End');
+        await page.waitForTimeout(100);
+        const s7 = await state();
+        await openFromMore(page, '設定…', SET);
+        const field = await page.inputValue('#set-margin-allowedLossYen').catch(() => null);
+        check(
+          '(f) 設定の欄が同じ値',
+          s7.now > 0 && field !== null && Number(field.replace(/[^0-9]/g, '')) === s7.now,
+          `レール ${s7.now}・欄 ${field}`,
+        );
+        await closeDialog(page);
+        // (h)
+        const cut = await page.evaluate(() => {
+          const out = [];
+          const vw = document.documentElement.clientWidth;
+          for (const el of document.querySelectorAll(
+            'section.metrics .hm-rail, section.metrics .hm-rail-lbl',
+          )) {
+            const r = el.getBoundingClientRect();
+            if (el.scrollWidth > el.clientWidth + 0.5 || r.right > vw + 0.5 || r.left < -0.5)
+              out.push(el.className);
+          }
+          const rail = document.querySelector('section.metrics .lossrail')?.getBoundingClientRect();
+          return {
+            out,
+            h: rail ? Math.round(rail.height) : 0,
+            wid: rail ? Math.round(rail.width) : 0,
+          };
+        });
+        check(
+          '(h) レールの行が切れない（高さ 44px）',
+          cut.out.length === 0 && cut.h === 44 && cut.wid >= 150,
+          JSON.stringify(cut),
+        );
+        if (!(await report(page, lbl, w, h, `next-${w}x${h}-${theme}-loss-rail`)))
+          check('(h) ページのスクロール 0px', false);
+      } catch (e) {
+        check('手順', false, String(e?.message ?? e));
+      }
+      for (const r of results)
+        console.log(
+          `${lbl} ${r.name}: ${r.ok ? 'pass' : '← NG'}${r.detail ? `（${r.detail}）` : ''}`,
+        );
+      const ok = results.length > 0 && results.every((r) => r.ok);
+      lossRailStats.total++;
+      if (ok) lossRailStats.pass++;
+      else failed = true;
+      await ctx.close();
+    }
+  }
+  console.log(
+    `許容損失のレール（#400）: ${lossRailStats.pass} / ${lossRailStats.total} 状態で pass`,
+  );
+}
 const holdStats = { pass: 0, total: 0 };
 
 /** 過去の値動き（dev の /fixtures/atm_daily）を止める route。release() で通す（#174） */
@@ -21288,6 +21653,8 @@ try {
     await zoomAll();
   } else if (smileActOnly && !parts && !flows) {
     await smileActCrowdAll();
+  } else if (lossRailOnly) {
+    await lossRailAll();
   } else if (aiOnly && !parts) {
     if (flows)
       for (const vp of [

@@ -39,12 +39,15 @@ import {
   holdMapSummary,
   holdMapTitle,
   holdMapWait,
+  holdMapWorstLoss,
 } from '../../view/holdMap';
+import { LOSS_RAIL_LABEL } from '../../view/lossRail';
 import type { AmountUnit } from '../../view/metrics';
 import { Icon } from '../parts/Icon';
 import { ManualLinks } from '../parts/ManualLinks';
 import { Popover } from '../parts/Popover';
 import { useSize } from '../useSize';
+import { LossRail } from './LossRail';
 
 /**
  * 追証マップを開いてから、中身の大きさが変わるたびに描画域を枠に入れ直す時間（#254）。開いてから描画域の幅が決まるまでの
@@ -71,6 +74,8 @@ export interface HoldBundle {
   days: number;
   /** 許容損失（円。未設定は null。#180。変えても計算し直さず描き直すだけ） */
   allowedLoss: number | null;
+  /** 許容損失を設定に書く（#400 のレール。null = なし） */
+  onAllowedLoss: (v: number | null) => void;
 }
 
 /**
@@ -90,7 +95,10 @@ function HoldMapPlotView({
 }) {
   const { ref, width } = useSize(320, 0);
   const moves = hold.moves.moves;
-  const { allowedLoss } = hold;
+  // 許容損失のレール（#400）: ドラッグ中は部品の中の仮の値（0 = なし）で描き直すだけ。離したら設定に書く（onAllowedLoss）
+  const [draft, setDraft] = useState<number | undefined>(undefined);
+  const allowedLoss = draft === undefined ? hold.allowedLoss : draft > 0 ? draft : null;
+  const worst = useMemo(() => (result ? holdMapWorstLoss(result) : null), [result]);
   const plot = useMemo(
     () => (result && width > 60 ? holdMapPlot(result, moves, width, allowedLoss) : null),
     [result, moves, width, allowedLoss],
@@ -224,16 +232,6 @@ function HoldMapPlotView({
   const h = holdMapHeight(width);
   return (
     <>
-      {legend.length > 0 && (
-        <p class="hm-legend">
-          {legend.map((k) => (
-            <span key={k.cls} class="hm-key">
-              <span class={`hm-sw ${k.cls}`} aria-hidden="true" />
-              {k.label}
-            </span>
-          ))}
-        </p>
-      )}
       <div class={wait && plot ? 'hm-plot busy' : 'hm-plot'}>
         <div
           ref={ref}
@@ -343,8 +341,32 @@ function HoldMapPlotView({
           </div>
         )}
       </div>
-      {/* 十字線の間は読み上げない（動かすたびに変わる） */}
-      <p class="hm-readout" aria-live={xh ? 'off' : 'polite'}>
+      {/* 許容損失のレール（#400。描画域の外の別の要素 = 描画域のタップ・十字線と衝突しない） */}
+      <div class="hm-rail">
+        <span class="hm-rail-lbl" aria-hidden="true">
+          {LOSS_RAIL_LABEL}
+        </span>
+        <LossRail
+          value={hold.allowedLoss}
+          draft={draft}
+          worst={worst}
+          unit={unit}
+          onDraft={setDraft}
+          onCommit={hold.onAllowedLoss}
+        />
+      </div>
+      {/* 凡例（#180）はレールの下（#400: 許容損失を置いて凡例が出ても、描画域とレールが指の下で動かない）。見本は ::before */}
+      {legend.length > 0 && (
+        <p class="hm-legend">
+          {legend.map((k) => (
+            <span key={k.cls} class={`hm-key ${k.cls}`}>
+              {k.label}
+            </span>
+          ))}
+        </p>
+      )}
+      {/* 十字線・レールのドラッグの間は読み上げない（動かすたびに変わる） */}
+      <p class="hm-readout" aria-live={xh || draft !== undefined ? 'off' : 'polite'}>
         {readout}
       </p>
     </>
