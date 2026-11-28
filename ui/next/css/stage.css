@@ -811,7 +811,8 @@ section.stage > .panel-body.stage-main {
 }
 
 .ivrail > svg,
-.timerail > svg {
+.timerail > svg,
+.lossrail > svg {
   position: absolute;
   inset: 0;
   display: block;
@@ -819,7 +820,8 @@ section.stage > .panel-body.stage-main {
 }
 
 .ivrail:focus-visible,
-.timerail:focus-visible {
+.timerail:focus-visible,
+.lossrail:focus-visible {
   border-radius: var(--r-sm);
   box-shadow: inset 0 0 0 2px var(--accent);
 }
@@ -843,29 +845,34 @@ section.stage > .panel-body.stage-main {
 }
 
 .ivrail .knob,
-.timerail .knob {
+.timerail .knob,
+.lossrail .knob {
   fill: var(--s1);
   stroke: var(--accent);
   stroke-width: 2;
 }
 
 .ivrail.hot .knob,
-.timerail.hot .knob {
+.timerail.hot .knob,
+.lossrail.hot .knob {
   fill: var(--accent);
 }
 
 .ivrail .cur,
-.timerail .cur {
+.timerail .cur,
+.lossrail .cur {
   pointer-events: none;
 }
 
 .ivrail .cur rect,
-.timerail .cur rect {
+.timerail .cur rect,
+.lossrail .cur rect {
   fill: var(--s3);
 }
 
 .ivrail .cur text,
-.timerail .cur text {
+.timerail .cur text,
+.lossrail .cur text {
   fill: var(--accent-ink);
   font-family: var(--mono);
   font-size: 11px;
@@ -876,7 +883,8 @@ section.stage > .panel-body.stage-main {
   text-anchor: end;
 }
 
-.timerail .cur text {
+.timerail .cur text,
+.lossrail .cur text {
   text-anchor: middle;
 }
 

@@ -51,7 +51,15 @@ import { FUT_SERIES, futEmaOverlays, futRollMarks } from '../../ui/view/futHisto
 import { headerModel, keptBoardNote } from '../../ui/view/header';
 import { hedgeModel } from '../../ui/view/hedge';
 import { type HoldingsInput, holdingsModel } from '../../ui/view/holdings';
-import { holdMapCalcOf, holdMapInput, holdMapPlot, holdMapResultOf } from '../../ui/view/holdMap';
+import {
+  holdMapCalcOf,
+  holdMapCrosshair,
+  holdMapInput,
+  holdMapLegend,
+  holdMapPlot,
+  holdMapResultOf,
+  holdMapWorstLoss,
+} from '../../ui/view/holdMap';
 import { futPaneDrag, futPaneLayout, indPaneModel } from '../../ui/view/indicators';
 import {
   ivChartModel,
@@ -62,6 +70,7 @@ import {
   resampleBars,
   resolveIvViewport,
 } from '../../ui/view/ivHistory';
+import { lossRailSpec, lossRailText, lossRailValue, lossRailX } from '../../ui/view/lossRail';
 import {
   type MarginView,
   marginLine,
@@ -2085,6 +2094,44 @@ describe('性能（#152 追証マップ）', () => {
         runs: RECORD_RUNS,
       },
     );
+  });
+
+  it(`許容損失のレールのドラッグの 1 フレーム（マップの描画の表示モデル + 十字線 + 凡例。点 1,800）が ${BUDGET_MS} ms 以内（30 回の最小値）`, () => {
+    // #400: ドラッグの 1 フレームで走るのは、仮の値でのマップの描画の表示モデル・十字線（出ていれば）・凡例・レールの位置だけ
+    // （マップの計算・設定の保存は離したとき）
+    const result = holdMapResultOf(input, axes);
+    const moves = Array.from({ length: 1800 }, (_, k) => ({
+      d0: '2031-01-01',
+      d1: '2031-01-03',
+      dx: Math.sin(k) * 0.05,
+      iv0: 20,
+      iv1: 20 * (1 + Math.cos(k) * 0.2),
+      ivRatio: 1 + Math.cos(k) * 0.2,
+      ivPt: 4 * Math.cos(k),
+    }));
+    const W = 400;
+    const spec = lossRailSpec(holdMapWorstLoss(result), null);
+    expect(spec.disabled).toBe(false);
+    let x = 0;
+    const frame = () => {
+      x = (x + 7) % W;
+      const v = lossRailValue(x, W, spec);
+      const loss = v > 0 ? v : null;
+      const plot = holdMapPlot(result, moves, W, loss);
+      const xh = holdMapCrosshair(plot, result, W / 2, plot.height / 2, moves, 'thousand', loss);
+      return (
+        plot.cells.length +
+        holdMapLegend(loss).length +
+        (xh ? 1 : 0) +
+        lossRailX(v, W, spec) +
+        lossRailText(v, 'thousand').length
+      );
+    };
+    expect(frame()).toBeGreaterThan(0);
+    expectWithinBudget('#400 許容損失のレールのドラッグの 1 フレーム', frame, {
+      warmup: 10,
+      runs: 30,
+    });
   });
 });
 
