@@ -620,6 +620,8 @@ export const SYNTH_READ_RESULT = {
       qty: 2,
       price: 1480,
       opened_on: '2026-10-01',
+      trade: null,
+      opened_time: null,
     },
     {
       product: 'op_large',
@@ -631,6 +633,8 @@ export const SYNTH_READ_RESULT = {
       qty: 2,
       price: 610,
       opened_on: '2026-10-01',
+      trade: null,
+      opened_time: null,
     },
     {
       product: 'op_large',
@@ -642,6 +646,8 @@ export const SYNTH_READ_RESULT = {
       qty: 1,
       price: 310,
       opened_on: null,
+      trade: null,
+      opened_time: null,
     },
     {
       product: 'fut_mini',
@@ -653,6 +659,8 @@ export const SYNTH_READ_RESULT = {
       qty: 1,
       price: 66500,
       opened_on: '2026-10-02',
+      trade: null,
+      opened_time: null,
     },
     {
       product: 'op_large',
@@ -664,6 +672,8 @@ export const SYNTH_READ_RESULT = {
       qty: 1,
       price: 900,
       opened_on: '2026-09-15',
+      trade: null,
+      opened_time: null,
     },
   ],
   remaining_usd: 2.3,

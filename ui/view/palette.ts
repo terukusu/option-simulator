@@ -25,7 +25,7 @@ import {
   THEME_KEY,
 } from './keys';
 import { type PinMenuInput, pinMenuRows } from './pins';
-import { IMPORT_LABEL } from './positionImport';
+import { CSV_IMPORT_LABEL, IMPORT_LABEL } from './positionImport';
 import { PICK_LABEL, SHAPES_LABEL } from './positionsRegion';
 import { evalChips, presetChips, type ScenarioRegionInput } from './scenarioRegion';
 import { CHART_MODES, DOCK_LABELS, type PanelId, type ShellAction } from './shell';
@@ -119,6 +119,7 @@ export type PaletteRun =
   | { kind: 'holdings' }
   /** 画像から建玉を読み取る（#318。⋯ と保有ポジションの一覧と同じダイアログ） */
   | { kind: 'importImage' }
+  | { kind: 'importCsv' }
   | { kind: 'book' }
   | { kind: 'saveToBook' }
   | { kind: 'clear' }
@@ -176,6 +177,11 @@ export interface PaletteInput {
    * 省略 = 行を出さない）
    */
   importBlocked?: string | null;
+  /**
+   * 約定明細の CSV から建玉を作る…（#403）が押せない理由（ui/view/positionImport.ts の csvEntryBlocked。null = 押せる。
+   * 省略 = 行を出さない）
+   */
+  importCsvBlocked?: string | null;
 }
 
 export const CHART_NO_LEGS_TEXT = '足が無い';
@@ -404,6 +410,20 @@ export function paletteItems(input: PaletteInput): PaletteItem[] {
             IMPORT_LABEL,
             input.importBlocked === null ? { kind: 'importImage' } : null,
             { disabled: input.importBlocked !== null, title: input.importBlocked ?? undefined },
+          ),
+        ]),
+    ...(input.importCsvBlocked === undefined
+      ? []
+      : [
+          item(
+            'work',
+            'import-csv',
+            CSV_IMPORT_LABEL,
+            input.importCsvBlocked === null ? { kind: 'importCsv' } : null,
+            {
+              disabled: input.importCsvBlocked !== null,
+              title: input.importCsvBlocked ?? undefined,
+            },
           ),
         ]),
     item(

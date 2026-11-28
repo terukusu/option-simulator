@@ -23,6 +23,8 @@ const ROW: ReadRow = {
   qty: 2,
   price: 150,
   opened_on: '2026-10-01',
+  trade: null,
+  opened_time: null,
 };
 const OK = { schema_version: 1, kind: 'positions', rows: [ROW], remaining_usd: 2.5 };
 const BODY: ReadPositionsRequest = {
@@ -46,7 +48,24 @@ describe('parseReadResult', () => {
     });
   });
 
+  it('executions（約定明細。#403）は新規 / 返済・時刻を通す', () => {
+    const rows = [
+      { ...ROW, trade: 'open', opened_time: '10:15' },
+      { ...ROW, trade: 'close', opened_time: '21:05' },
+      { ...ROW, trade: null, opened_time: null },
+    ];
+    expect(parseReadResult({ ...OK, kind: 'executions', rows })).toEqual({
+      kind: 'executions',
+      rows,
+      remaining_usd: 2.5,
+    });
+  });
+
   it.each([
+    ['新規 / 返済に自由な文字列', { ...OK, rows: [{ ...ROW, trade: '新規' }] }],
+    ['時刻の形でない', { ...OK, rows: [{ ...ROW, opened_time: '10時15分' }] }],
+    ['時刻に秒', { ...OK, rows: [{ ...ROW, opened_time: '10:15:30' }] }],
+    ['新しい欄が欠ける', { ...OK, rows: [{ ...ROW, opened_time: undefined }] }],
     ['知らないキー（行）', { ...OK, rows: [{ ...ROW, name: 'x' }] }],
     ['知らないキー（上）', { ...OK, extra: 1 }],
     ['欄が欠ける', { ...OK, rows: [{ ...ROW, qty: undefined }] }],

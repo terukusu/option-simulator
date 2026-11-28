@@ -58,7 +58,7 @@ import {
 import { type OptTarget, optKey } from '../view/optHistory';
 import { type PaletteRun, paletteAtmK, paletteItems } from '../view/palette';
 import { shareReplaceConfirmText } from '../view/persistNote';
-import { importEntryBlocked } from '../view/positionImport';
+import { csvEntryBlocked, importEntryBlocked } from '../view/positionImport';
 import { clearUndo, REBASE_COPY_UNDO_TEXT, rebasePlan } from '../view/positionsRegion';
 import type { DXUnit } from '../view/scenario';
 import { presetRevealAction } from '../view/scenarioRegion';
@@ -462,13 +462,18 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   const closeShapes = useCallback(() => setShapes(null), []);
   // 画像から建玉を読み取る（#318。パレット・保有ポジションの一覧（⋯ の保有ポジション…））。画像・結果はダイアログの
   // メモリだけ（閉じたら捨てる）
-  const [importOpen, setImportOpen] = useState(false);
-  const closeImport = useCallback(() => setImportOpen(false), []);
+  // 約定明細の CSV から建玉を作る（#403）も同じダイアログ（mode = csv。CSV はダイアログのメモリだけ・送らない）
+  const [importMode, setImportMode] = useState<'image' | 'csv' | null>(null);
+  const closeImport = useCallback(() => setImportMode(null), []);
   // 保有ポジションの一覧から: 一覧を閉じて開く（ダイアログを重ねない）
   const { closeHoldings } = c;
   const onHoldingsImport = useCallback(() => {
     closeHoldings();
-    setImportOpen(true);
+    setImportMode('image');
+  }, [closeHoldings]);
+  const onHoldingsImportCsv = useCallback(() => {
+    closeHoldings();
+    setImportMode('csv');
   }, [closeHoldings]);
   // 足が消えたら選択を外す
   const selectedLeg = picked !== null && c.curLegs.some((l) => l.id === picked) ? picked : null;
@@ -772,6 +777,8 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   // 画像から建玉を読み取る…（#318。パレット・保有ポジションの一覧）が押せない理由: 板なし・（AI のパネルが読んだ状態で）AI が無効・今日の上限。
   // 状態をまだ読んでいなければ押せる（ダイアログが読んで [読み取る] を判定する）
   const importBlocked = importEntryBlocked(hasChain, aiStatus);
+  // 約定明細の CSV から建玉を作る…（#403）: 板が無いときだけ押せない（送らないので AI の状態に依らない）
+  const importCsvBlocked = csvEntryBlocked(hasChain);
   const keptNote = hasChain ? keptBoardNote(state.fetchedAt, state.boardStale) : null;
   const failRef = useRef(loadError);
   useEffect(() => {
@@ -908,6 +915,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
             bookCount: c.bookCount,
             aiDiagnoseBlocked: aiApi.current?.paletteReason ?? null,
             importBlocked,
+            importCsvBlocked,
           })
         : [],
     [
@@ -929,6 +937,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
       c.curLegs.length,
       c.bookCount,
       importBlocked,
+      importCsvBlocked,
     ],
   );
   const runPalette = (run: PaletteRun) => {
@@ -973,7 +982,10 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         c.openHoldings();
         return;
       case 'importImage':
-        setImportOpen(true);
+        setImportMode('image');
+        return;
+      case 'importCsv':
+        setImportMode('csv');
         return;
       case 'book':
         onOpenBook();
@@ -1255,7 +1267,8 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         onAiAsk={onShapeAi}
       />
       <PositionImportDialog
-        open={importOpen}
+        open={importMode !== null}
+        mode={importMode ?? 'image'}
         onClose={closeImport}
         c={c}
         getState={getState}
@@ -1328,6 +1341,8 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         message={c.holdingsMsg}
         onImport={onHoldingsImport}
         importBlocked={importBlocked}
+        onImportCsv={onHoldingsImportCsv}
+        importCsvBlocked={importCsvBlocked}
         onClose={c.closeHoldings}
         onSwitchTab={c.onHoldingSwitchTab}
         onOpenNewTab={c.onHoldingOpenNewTab}

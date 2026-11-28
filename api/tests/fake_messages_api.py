@@ -41,7 +41,8 @@ SKILL_MANY = (*skills.ENABLED, SKILL_NAME, "simulator:proposals")
 # 読み取りの結果（#318。値は架空）
 REPORT_INPUT = {"kind": "positions", "rows": [
     {"product": "op_large", "expiry_year": 2026, "expiry_month": 12, "type": "C", "strike": 70000, "side": "buy",
-     "qty": 3, "price": 210, "opened_on": "2026-10-05"}]}
+     "qty": 3, "price": 210, "opened_on": "2026-10-05",
+     "trade": None, "opened_time": None}]}
 
 
 def turn_usage(n: int) -> tuple[dict, dict]:

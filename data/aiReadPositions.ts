@@ -1,5 +1,6 @@
 /**
- * 建玉の一覧の画像の読み取り（`POST /api/ai/read_positions`。#318・docs/adr-0009-ai-image-read-positions.md）の
+ * 建玉の一覧・約定明細の画像の読み取り（`POST /api/ai/read_positions`。#318・docs/adr-0009-ai-image-read-positions.md。
+ * 約定明細 = kind executions は #403）の
  * ブラウザ側の受け口: 要求・応答の型、応答の検査（中継と同じ形。知らないキーは捨てずにエラー）、fetch の薄い包み。
  *
  * 画像・結果はここで保存しない（Web Storage・IndexedDB・Cache・URL に入れない）。失敗は data/aiStream.ts の
@@ -30,10 +31,17 @@ export interface ReadRow {
   price: number | null;
   /** YYYY-MM-DD */
   opened_on: string | null;
+  /** 約定明細の新規 / 返済（#403。建玉の一覧は null） */
+  trade: 'open' | 'close' | null;
+  /** 建てた時刻・約定の時刻 HH:MM（#403） */
+  opened_time: string | null;
 }
 
+/** 結果の種類: 建玉の一覧・約定明細（#403）・どちらでもない */
+export type ReadKind = 'positions' | 'executions' | 'not_positions';
+
 export interface ReadResult {
-  kind: 'positions' | 'not_positions';
+  kind: ReadKind;
   rows: ReadRow[];
   remaining_usd: number | null;
 }
@@ -54,6 +62,8 @@ const ROW_KEYS = [
   'qty',
   'price',
   'opened_on',
+  'trade',
+  'opened_time',
 ] as const;
 const PRODUCTS: readonly ReadProduct[] = [
   'op_large',
@@ -70,6 +80,7 @@ const numOrNull = (v: unknown): v is number | null =>
 const intOrNull = (v: unknown): v is number | null =>
   v === null || (typeof v === 'number' && Number.isInteger(v));
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME = /^\d{2}:\d{2}$/;
 
 function toRow(v: unknown): ReadRow | null {
   if (!isObj(v)) return null;
@@ -79,13 +90,28 @@ function toRow(v: unknown): ReadRow | null {
     !keys.every((k) => (ROW_KEYS as readonly string[]).includes(k))
   )
     return null;
-  const { product, expiry_year, expiry_month, type, strike, side, qty, price, opened_on } = v;
+  const {
+    product,
+    expiry_year,
+    expiry_month,
+    type,
+    strike,
+    side,
+    qty,
+    price,
+    opened_on,
+    trade,
+    opened_time,
+  } = v;
   if (typeof product !== 'string' || !PRODUCTS.includes(product as ReadProduct)) return null;
   if (!intOrNull(expiry_year) || !intOrNull(expiry_month) || !intOrNull(qty)) return null;
   if (!numOrNull(strike) || !numOrNull(price)) return null;
   if (!(type === null || type === 'C' || type === 'P')) return null;
   if (!(side === null || side === 'buy' || side === 'sell')) return null;
   if (!(opened_on === null || (typeof opened_on === 'string' && DATE.test(opened_on)))) return null;
+  if (!(trade === null || trade === 'open' || trade === 'close')) return null;
+  if (!(opened_time === null || (typeof opened_time === 'string' && TIME.test(opened_time))))
+    return null;
   return {
     product: product as ReadProduct,
     expiry_year,
@@ -96,6 +122,8 @@ function toRow(v: unknown): ReadRow | null {
     qty,
     price,
     opened_on,
+    trade,
+    opened_time,
   };
 }
 
@@ -105,7 +133,7 @@ export function parseReadResult(v: unknown): ReadResult | null {
   const keys = Object.keys(v).sort();
   if (keys.join(',') !== 'kind,remaining_usd,rows,schema_version') return null;
   if (v.schema_version !== 1) return null;
-  if (v.kind !== 'positions' && v.kind !== 'not_positions') return null;
+  if (v.kind !== 'positions' && v.kind !== 'executions' && v.kind !== 'not_positions') return null;
   if (!numOrNull(v.remaining_usd)) return null;
   if (!Array.isArray(v.rows) || v.rows.length > READ_MAX_ROWS) return null;
   const rows: ReadRow[] = [];
@@ -114,7 +142,11 @@ export function parseReadResult(v: unknown): ReadResult | null {
     if (!row) return null;
     rows.push(row);
   }
-  return { kind: v.kind, rows: v.kind === 'positions' ? rows : [], remaining_usd: v.remaining_usd };
+  return {
+    kind: v.kind,
+    rows: v.kind === 'not_positions' ? [] : rows,
+    remaining_usd: v.remaining_usd,
+  };
 }
 
 /**

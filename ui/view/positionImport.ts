@@ -10,6 +10,9 @@
  *   取り込みだけ）。入れ先は必ず新しいタブ（openPositionInNewTab）。保有の印はチェックで（既定オン）
  * - 「IV 仮」「年を補った」「対象外」「SQ 済み」「読めない」は確認表だけの印（足の marks = 保存の形には足さない）
  * - 分割の約定（同じ銘柄の行が複数）はまとめない
+ * - 約定明細（#403。画像の kind executions と CSV = ui/view/tradeCsv.ts）: 1 行 = 1 約定。同じ銘柄の新規と返済を先入れ
+ *   先出しで突き合わせ（netRows）、残りのある新規の約定だけを 1 件 = 1 本の足にする（枚数 = 残り・建値と約定日時は
+ *   その約定のまま）。建てた日時 = 約定日の 0:00 JST + 約定の時刻（分。無ければ 0:00）
  */
 
 import {
@@ -20,10 +23,12 @@ import {
   futureLeg,
   manualOptionLeg,
   monthOf,
+  type ReadKind,
   type ReadProduct,
-  type ReadResult,
+  type ReadRow,
 } from '../../data';
 import { type AtmBasis, type Holidays, monthlyExpiry, type Side } from '../../model';
+import { MAX_SAVED_LEGS } from '../persist';
 import { type Action, QTY_MAX, type State, type UiLeg } from '../state';
 import { aiErrorText, aiNeedsReload, statusErrorText } from './aiChat';
 import { type NewTabUndo, newTabPlan } from './newTab';
@@ -39,6 +44,15 @@ import { NO_CHAIN_TEXT } from './topMenu';
 export const IMPORT_LABEL = '画像から建玉を読み取る…';
 /** ダイアログの見出し */
 export const IMPORT_TITLE = '画像から建玉を読み取る';
+/** 約定明細の CSV の入口の名前（#403。コマンドパレット・保有ポジションの一覧のボタン。⋯ には足さない） */
+export const CSV_IMPORT_LABEL = '約定明細の CSV から建玉を作る…';
+/** 約定明細の CSV のダイアログの見出し */
+export const CSV_IMPORT_TITLE = '約定明細の CSV から建玉を作る';
+/** CSV を選ぶ段の注意（常に見える文。送らないこと・保存しないこと・決済の突き合わせ） */
+export const CSV_NOTICE: readonly string[] = [
+  'CSV はこの端末の中で読みます（AI にもサーバーにも送りません）。保存もしません（閉じたら捨てます）。',
+  '返済の約定は、同じ銘柄の古い新規の約定から順に減らします（先入れ先出し）。残りのある新規の約定が 1 件ずつ足になります。',
+];
 
 /**
  * 送る前の注意（[読み取る] の直前に常に見える文。毎回の確認ダイアログにはしない = docs/ui-guidelines.md P3）。
@@ -50,9 +64,9 @@ export const IMPORT_NOTICE: readonly string[] = [
   'simulator は画像を保存しません（サーバーにもこの端末にも）。読み取りは [読み取る] を押したときだけです。',
 ];
 
-/** 建玉の一覧でない画像（not_positions）の知らせ */
+/** 建玉の一覧・約定明細でない画像（not_positions）の知らせ */
 export const NOT_POSITIONS_TEXT =
-  '建玉の一覧として読めませんでした。証券会社の建玉の一覧（建玉照会）の画面を選んでください';
+  '建玉の一覧・約定明細として読めませんでした。証券会社の建玉の一覧（建玉照会）か約定明細の画面を選んでください';
 /** 読み取りの途中の [中止] の後の文（サーバーは最後まで読むので費用は精算どおり） */
 export const ABORTED_TEXT = '中止しました（読み取りの費用は精算どおりかかります）';
 /** 画像が大きすぎて作り直しても上限に収まらない */
@@ -96,7 +110,19 @@ export const MARK_TEXT = {
   ivProvisional: 'IV 仮',
   unknown: '対象外',
   sqDone: 'SQ 済み',
+  close: '返済',
+  closed: '決済済み',
 } as const;
+
+/** 足の本数が保存の上限（MAX_SAVED_LEGS）を超えるときの理由 */
+export const legsOverText = (n: number): string =>
+  `足にする約定が ${n} 件で、1 つのタブの上限 ${MAX_SAVED_LEGS} 本を超えています（期間を分けるか、行を外してください）`;
+
+/** 一部を決済した新規の約定の印「残り 1 / 3 枚」 */
+export const remainingText = (remaining: number, qty: number): string =>
+  `残り ${remaining} / ${qty} 枚`;
+/** 相手の新規が明細に無い返済の印「相手なし 2 枚」 */
+export const unmatchedText = (n: number): string => `相手なし ${n} 枚`;
 
 /** 読み取りの失敗の文（中継の code・画面の code） */
 export function readErrorText(code: string, remainingUsd: number | null = null): string {
@@ -116,6 +142,11 @@ export function readErrorText(code: string, remainingUsd: number | null = null):
     default:
       return aiErrorText(code, remainingUsd);
   }
+}
+
+/** 約定明細の CSV の入口が押せない理由（押せるなら null。AI の状態に依らない = 送らないので） */
+export function csvEntryBlocked(hasChain: boolean): string | null {
+  return hasChain ? null : NO_CHAIN_TEXT;
 }
 
 /** 読み取りの失敗の知らせに [ページを読み直す] を出すか（#341: session_expired だけ。文が readErrorText で指す） */
@@ -175,6 +206,7 @@ export function readBlockedReload(o: { hasChain: boolean; status: AiStatusLike }
 // ---------------------------------------------------------------- 行
 
 export type ImportField =
+  | 'trade'
   | 'product'
   | 'expiry'
   | 'type'
@@ -182,11 +214,18 @@ export type ImportField =
   | 'side'
   | 'qty'
   | 'entry'
-  | 'openedOn';
+  | 'openedOn'
+  | 'openedTime';
+
+/** 確認表の行の出どころ: 建玉の一覧（1 行 = 1 建玉）・約定明細（1 行 = 1 約定。#403） */
+export type ImportSource = 'positions' | 'executions';
 
 export interface ImportRow {
   /** 行の番号（1 から。確認表のキーと理由の文） */
   key: number;
+  source: ImportSource;
+  /** 約定明細の新規 / 返済（建玉の一覧は null） */
+  trade: 'open' | 'close' | null;
   product: ReadProduct;
   /** YYYY-MM */
   expiry: string | null;
@@ -197,6 +236,8 @@ export interface ImportRow {
   entry: number | null;
   /** YYYY-MM-DD */
   openedOn: string | null;
+  /** HH:MM（建てた時刻・約定の時刻。無ければ建てた日の 0:00） */
+  openedTime: string | null;
   /** [外す] で false（対象外・SQ 済みの行は true でも入れない） */
   include: boolean;
   /** 読み取りで null だった欄（印「読めない」。利用者が埋めても残す = どこを直したか分かる） */
@@ -208,6 +249,7 @@ export interface ImportRow {
 const JST_MS = 9 * 3_600_000;
 const YM = /^(\d{4})-(\d{2})$/;
 const YMD = /^(\d{4})-(\d{2})-(\d{2})$/;
+const HM = /^(\d{2}):(\d{2})$/;
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const isOption = (p: ReadProduct) => p === 'op_large';
@@ -226,6 +268,20 @@ export function openedAtOfDay(day: string): number | null {
   if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d)
     return null;
   return utc - JST_MS;
+}
+
+/**
+ * 建てた日（YYYY-MM-DD）+ 時刻（HH:MM。null なら 0:00）の JST（epoch ミリ秒。秒は持たない）。日・時刻の形の違いは null
+ */
+export function openedAtOf(day: string, time: string | null): number | null {
+  const d0 = openedAtOfDay(day);
+  if (d0 === null) return null;
+  if (time === null) return d0;
+  const m = HM.exec(time);
+  const h = m ? Number(m[1]) : Number.NaN;
+  const mi = m ? Number(m[2]) : Number.NaN;
+  if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return null;
+  return d0 + (h * 60 + mi) * 60_000;
 }
 
 /** 限月の SQ 時刻（板の限月なら板の SQ、無ければ暦から）。形の違いは null */
@@ -250,10 +306,20 @@ export function fillYear(month: number, chain: Chain, holidays: Holidays): strin
   return `${y0 + 1}-${pad2(month)}`;
 }
 
-/** 読み取りの結果 → 確認表の行（年なしは補う。対象外・SQ 済みは include を外す） */
-export function initialRows(result: ReadResult, chain: Chain, holidays: Holidays): ImportRow[] {
+/**
+ * 読み取りの結果（画像の kind・CSV の行）→ 確認表の行（年なしは補う。対象外・SQ 済みは include を外す）。
+ * executions は 1 行 = 1 約定（新規 / 返済が読めなければ印「読めない」）、positions は新規 / 返済を持たない
+ */
+export function initialRows(
+  result: { kind: ReadKind; rows: readonly ReadRow[] },
+  chain: Chain,
+  holidays: Holidays,
+): ImportRow[] {
+  const source: ImportSource = result.kind === 'executions' ? 'executions' : 'positions';
   return result.rows.map((r, i) => {
     const unreadable: ImportField[] = [];
+    const trade = source === 'executions' ? r.trade : null;
+    if (source === 'executions' && trade === null) unreadable.push('trade');
     let expiry: string | null = null;
     let yearFilled = false;
     if (r.expiry_month === null) unreadable.push('expiry');
@@ -270,6 +336,8 @@ export function initialRows(result: ReadResult, chain: Chain, holidays: Holidays
     if (r.opened_on === null) unreadable.push('openedOn');
     const row: ImportRow = {
       key: i + 1,
+      source,
+      trade,
       product: r.product,
       expiry,
       type: opt ? r.type : null,
@@ -278,6 +346,7 @@ export function initialRows(result: ReadResult, chain: Chain, holidays: Holidays
       qty: r.qty,
       entry: r.price,
       openedOn: r.opened_on,
+      openedTime: r.opened_time,
       include: true,
       unreadable,
       yearFilled,
@@ -310,6 +379,9 @@ export function rowView(row: ImportRow, chain: Chain, holidays: Holidays): RowVi
   const ivProvisional = opt && row.expiry !== null && sq !== null && !monthOf(chain, row.expiry);
   if (!row.include) return { excluded: null, ivProvisional, errors: [] };
   const errors: RowError[] = [];
+  const exec = row.source === 'executions';
+  if (exec && row.trade === null)
+    errors.push({ field: 'trade', reason: '区分（新規 / 返済）が空' });
   if (row.expiry === null) errors.push({ field: 'expiry', reason: '限月が空' });
   else if (sq === null) errors.push({ field: 'expiry', reason: '限月の形（YYYY-MM）' });
   if (opt) {
@@ -324,17 +396,26 @@ export function rowView(row: ImportRow, chain: Chain, holidays: Holidays): RowVi
   else if (!(Number.isInteger(row.qty) && row.qty >= 1 && row.qty <= QTY_MAX)) {
     errors.push({ field: 'qty', reason: `枚数は 1〜${QTY_MAX.toLocaleString('en-US')} の整数` });
   }
-  if (row.entry === null) errors.push({ field: 'entry', reason: '建値が空' });
+  // 返済の約定は足にならないので単価を見ない
+  if (exec && row.trade === 'close') {
+    // 何もしない
+  } else if (row.entry === null)
+    errors.push({ field: 'entry', reason: exec ? '単価が空' : '建値が空' });
   else if (!(Number.isFinite(row.entry) && row.entry >= 0)) {
-    errors.push({ field: 'entry', reason: '建値は 0 以上' });
+    errors.push({ field: 'entry', reason: exec ? '単価は 0 以上' : '建値は 0 以上' });
   }
-  if (row.openedOn === null) errors.push({ field: 'openedOn', reason: '建てた日が空' });
+  const dayName = exec ? '約定日' : '建てた日';
+  if (row.openedOn === null) errors.push({ field: 'openedOn', reason: `${dayName}が空` });
   else {
+    // 日の 0:00 で比べる（同じ日の板より後の時刻は入れられる = 今の板で入れた足と同じ扱い。#299）
     const at = openedAtOfDay(row.openedOn);
-    if (at === null) errors.push({ field: 'openedOn', reason: '建てた日の形（YYYY-MM-DD）' });
+    if (at === null) errors.push({ field: 'openedOn', reason: `${dayName}の形（YYYY-MM-DD）` });
     else if (at > chain.snapshotAt) {
-      errors.push({ field: 'openedOn', reason: '建てた日が今の板より後' });
+      errors.push({ field: 'openedOn', reason: `${dayName}が今の板より後` });
     }
+  }
+  if (row.openedTime !== null && openedAtOf('2000-01-01', row.openedTime) === null) {
+    errors.push({ field: 'openedTime', reason: '時刻の形（HH:MM）' });
   }
   if (ivProvisional && row.expiry !== null && nearestAtmIv(chain, sq as number) === null) {
     errors.push({ field: 'expiry', reason: 'IV の初期値を決められない（板にスマイルが無い）' });
@@ -376,7 +457,7 @@ function strikeIv(m: ChainMonth, k: number, basis: AtmBasis): number | null {
 /** 行を直す（利用者の入力。印「読めない」「年を補った」は残す。限月を直したら年の補いは消す） */
 export function editRow(
   row: ImportRow,
-  patch: Partial<Omit<ImportRow, 'key' | 'unreadable'>>,
+  patch: Partial<Omit<ImportRow, 'key' | 'unreadable' | 'source'>>,
 ): ImportRow {
   const next = { ...row, ...patch };
   if (patch.expiry !== undefined && patch.expiry !== row.expiry) next.yearFilled = false;
@@ -385,6 +466,92 @@ export function editRow(
     next.k = null;
   }
   return next;
+}
+
+// ---------------------------------------------------------------- 約定の突き合わせ（#403）
+
+/** 約定明細の行の突き合わせの結果 */
+export interface NetInfo {
+  /** 返済で減った枚数（新規の約定） */
+  closed: number;
+  /** 足にする残りの枚数（新規 = 約定の枚数 − closed、返済 = 0） */
+  remaining: number;
+  /** 相手の新規が明細に無かった枚数（返済の約定） */
+  unmatched: number;
+}
+
+const contractKey = (r: ImportRow): string =>
+  isFuture(r.product) ? `${r.product}|${r.expiry}` : `${r.product}|${r.expiry}|${r.type}|${r.k}`;
+
+/**
+ * 約定明細の新規と返済の突き合わせ（先入れ先出し）。入れる・対象外でない・エラーの無い約定明細の行だけが入る
+ * （外した行・エラーの行は Map に無い）。(約定日時, 新規が先, 行の番号) の順に見て（時刻の無い行は同じ日の前の行の時刻を
+ * 引き継ぐ = 同じ日の中で行の順）、返済は反対の売買・同じ銘柄
+ * （商品・限月・C/P・行使価格）の、それまでの新規を古い順に減らす。減らしきれない分は unmatched
+ */
+export function netRows(
+  rows: readonly ImportRow[],
+  chain: Chain,
+  holidays: Holidays,
+): Map<number, NetInfo> {
+  const out = new Map<number, NetInfo>();
+  const live: { row: ImportRow; at: number }[] = [];
+  for (const row of rows) {
+    if (row.source !== 'executions' || !row.include) continue;
+    const v = rowView(row, chain, holidays);
+    if (v.excluded !== null || v.errors.length > 0) continue;
+    const at = openedAtOf(row.openedOn as string, row.openedTime) as number;
+    live.push({ row, at });
+    out.set(row.key, {
+      closed: 0,
+      remaining: row.trade === 'open' ? (row.qty as number) : 0,
+      unmatched: 0,
+    });
+  }
+  // 時刻の無い行は、同じ日の前の行（行の番号の順・時刻あり）の時刻を引き継ぐ = 同じ日の中で行の順を保つ
+  const lastAt = new Map<string, number>();
+  for (const l of [...live].sort((a, b) => a.row.key - b.row.key)) {
+    const d = l.row.openedOn as string;
+    if (l.row.openedTime !== null) lastAt.set(d, l.at);
+    else l.at = lastAt.get(d) ?? l.at;
+  }
+  const rank = (r: ImportRow) => (r.trade === 'open' ? 0 : 1);
+  live.sort((a, b) => a.at - b.at || rank(a.row) - rank(b.row) || a.row.key - b.row.key);
+  const opens = new Map<string, number[]>();
+  for (const { row } of live) {
+    const k = contractKey(row);
+    if (row.trade === 'open') {
+      const id = `${k}|${row.side}`;
+      const q = opens.get(id);
+      if (q) q.push(row.key);
+      else opens.set(id, [row.key]);
+      continue;
+    }
+    let left = row.qty as number;
+    for (const key of opens.get(`${k}|${row.side === 'buy' ? 'sell' : 'buy'}`) ?? []) {
+      if (left === 0) break;
+      const n = out.get(key) as NetInfo;
+      const take = Math.min(n.remaining, left);
+      n.remaining -= take;
+      n.closed += take;
+      left -= take;
+    }
+    (out.get(row.key) as NetInfo).unmatched = left;
+  }
+  return out;
+}
+
+/**
+ * 約定明細の確認表で既定で隠す行（「決済済み・返済の行も出す」がオフのとき）: 欄のエラーが無く、対象外・SQ 済み・
+ * 返済・決済済み（残り 0）の行。エラーの行・利用者が外した行・相手なしの返済は隠さない
+ */
+export function hiddenRow(row: ImportRow, view: RowView, net: NetInfo | undefined): boolean {
+  if (row.source !== 'executions' || view.errors.length > 0) return false;
+  if (view.excluded !== null) return true;
+  if (!row.include) return false;
+  // 相手なしの返済は隠さない（明細の期間外の玉のほか、売買・銘柄の読み違いでも起きる = 確かめる行）
+  if (net !== undefined && net.unmatched > 0) return false;
+  return row.trade === 'close' || (net !== undefined && net.remaining === 0);
 }
 
 // ---------------------------------------------------------------- 入れる
@@ -413,7 +580,7 @@ function buildLeg(
   const side = row.side as Side;
   const qty = row.qty as number;
   const entry = row.entry as number;
-  const openedAt = openedAtOfDay(row.openedOn as string) as number;
+  const openedAt = openedAtOf(row.openedOn as string, row.openedTime) as number;
   if (isFuture(row.product)) {
     const built = futureLeg(
       chain,
@@ -460,6 +627,8 @@ export function importPlan(
   const reasons: string[] = [];
   const take: ImportRow[] = [];
   const iv: number[] = [];
+  const exec = rows.some((r) => r.source === 'executions');
+  const net = exec ? netRows(rows, chain, holidays) : null;
   for (const row of rows) {
     const v = rowView(row, chain, holidays);
     if (v.excluded !== null || !row.include) continue;
@@ -467,11 +636,19 @@ export function importPlan(
       reasons.push(`${row.key} 行目: ${v.errors.map((e) => e.reason).join('・')}`);
       continue;
     }
-    take.push(row);
+    if (row.source === 'executions') {
+      // 残りのある新規の約定だけ（枚数 = 残り）。返済・決済済みは足にしない
+      const n = net?.get(row.key);
+      if (row.trade !== 'open' || !n || n.remaining === 0) continue;
+      take.push({ ...row, qty: n.remaining });
+    } else take.push(row);
     if (v.ivProvisional) iv.push(row.key);
   }
-  if (take.length === 0 && reasons.length === 0) reasons.push('入れる行がありません');
+  if (take.length === 0 && reasons.length === 0)
+    reasons.push(exec ? '残りのある新規の約定がありません' : '入れる行がありません');
   if (reasons.length) return { ok: false, reasons };
+  // 保存の読み取りの上限（ui/persist.ts の MAX_SAVED_LEGS）を超えるタブは再読み込みで捨てられるので入れない
+  if (take.length > MAX_SAVED_LEGS) return { ok: false, reasons: [legsOverText(take.length)] };
   let legs: UiLeg[];
   try {
     legs = take.map((r, i) => ({ ...buildLeg(r, chain, holidays, basis), id: i + 1 }));

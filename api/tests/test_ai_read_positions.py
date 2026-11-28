@@ -30,9 +30,11 @@ DAY = "2026-10-19"  # support.ai_app の時計（JST 2026-10-19 21:00）
 SECRET = "SECRETNAME_q7Zx"  # 合成の画像に埋めた架空の文字列（ログ・応答に出ないこと）
 PNG = png_bytes(64, 48, text=SECRET)
 ROW = {"product": "op_large", "expiry_year": 2026, "expiry_month": 12, "type": "P", "strike": 60000,
-       "side": "sell", "qty": 2, "price": 150, "opened_on": "2026-10-01"}
+       "side": "sell", "qty": 2, "price": 150, "opened_on": "2026-10-01", "trade": None, "opened_time": None}
 FUT = {"product": "fut_mini", "expiry_year": 2026, "expiry_month": 12, "type": None, "strike": None,
-       "side": "buy", "qty": 1, "price": 66000, "opened_on": "2026-10-02"}
+       "side": "buy", "qty": 1, "price": 66000, "opened_on": "2026-10-02", "trade": None, "opened_time": None}
+# 約定明細の 1 行（#403。値は架空）
+EXEC = {**ROW, "trade": "open", "opened_time": "10:15"}
 
 
 def report(result, extra=()):
@@ -203,6 +205,11 @@ def _bad_results():
         "rows_21": {"kind": "positions", "rows": [ROW] * 21},
         "rows_not_list": {"kind": "positions", "rows": {"0": ROW}},
         "kind_free": {"kind": "something", "rows": []},
+        "trade_free_text": {"kind": "executions", "rows": [row(trade="新規 FREE")]},
+        "trade_bool": {"kind": "executions", "rows": [row(trade=True)]},
+        "time_free_text": {"kind": "executions", "rows": [row(opened_time="10時15分")]},
+        "time_seconds": {"kind": "executions", "rows": [row(opened_time="10:15:30")]},
+        "time_number": {"kind": "executions", "rows": [row(opened_time=1015)]},
         "not_object": ["positions"],
         "row_not_object": {"kind": "positions", "rows": ["FREE"]},
     }
@@ -226,7 +233,7 @@ def test_bad_result_502_without_values(capsys, name):
 @pytest.mark.parametrize("field,value", [
     ("qty", 0), ("qty", 100_001), ("qty", 1.5), ("price", -1), ("strike", 0), ("strike", -100),
     ("expiry_year", 1999), ("expiry_year", 2101), ("expiry_month", 13), ("expiry_month", 0),
-    ("opened_on", "2026-02-30"), ("opened_on", "1999-12-31"),
+    ("opened_on", "2026-02-30"), ("opened_on", "1999-12-31"), ("opened_time", "24:00"), ("opened_time", "10:60"),
 ])
 def test_out_of_range_field_becomes_null(field, value):
     client, _, _, _ = ai_app(gateway=gw_with({"kind": "positions", "rows": [{**ROW, field: value}]}))
@@ -436,3 +443,30 @@ def test_chat_accepts_image_since_369():
     res.get_data()
     assert res.status_code == 200 and gw.count() == 1
     assert SAME_ORIGIN  # 同じ見出しで送っている
+
+
+# ---- 約定明細（#403） ----
+
+def test_executions_rows_keep_trade_and_time():
+    close = {**FUT, "trade": "close", "opened_time": "21:05"}
+    client, _, _, _ = ai_app(gateway=gw_with({"kind": "executions", "rows": [EXEC, close, {**EXEC, "trade": None}]}))
+    res = read_post(client, read_body(PNG))
+    assert res.status_code == 200
+    body = res.get_json()
+    assert body["kind"] == "executions"
+    assert body["rows"] == [EXEC, close, {**EXEC, "trade": None}]
+
+
+def test_positions_rows_drop_trade_but_keep_time():
+    client, _, _, _ = ai_app(gateway=gw_with({"kind": "positions", "rows": [EXEC]}))
+    row = read_post(client, read_body(PNG)).get_json()["rows"][0]
+    assert row["trade"] is None and row["opened_time"] == "10:15"
+
+
+def test_read_prompt_and_tool_cover_executions():
+    assert "約定明細" in rp.READ_SYSTEM and "executions" in rp.READ_SYSTEM
+    props = rp.TOOL_DEFINITION["input_schema"]["properties"]
+    assert props["kind"]["enum"] == ["positions", "executions", "not_positions"]
+    items = props["rows"]["items"]
+    assert items["required"] == list(rp.ROW_KEYS)
+    assert items["properties"]["trade"]["enum"] == ["open", "close", None]

@@ -1,5 +1,6 @@
 /*
- * 画像から建玉を読み取る（#318。ui/next/regions/PositionImportDialog.tsx・docs/ui-redesign.md「画像から建玉を読み取る」）。
+ * 画像から建玉を読み取る（#318）・約定明細の CSV から建玉を作る（#403）。ui/next/regions/PositionImportDialog.tsx・
+ * docs/ui-redesign.md「画像から建玉を読み取る」。
  * dialog.sheet.import の中身だけ。スマホ（< 720px）は全画面のシート。確認表は枠（.imp-table-wrap）の中で横に送る
  * （画面は横にスクロールしない）。説明文は <li> / <p>（折り返す）、ボタン・表の欄は折り返さない。色は var(--…) だけ。
  */
@@ -21,11 +22,19 @@ dialog.sheet.import {
 }
 
 .imp-pick,
+.imp-map,
 .imp-confirm {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
   min-width: 0;
+}
+
+/* 段の section はフォーカスを受けるだけ（段が変わったときの位置。枠は出さない） */
+.imp-pick:focus,
+.imp-map:focus,
+.imp-confirm:focus {
+  outline: none;
 }
 
 .imp-file-row {
@@ -110,6 +119,12 @@ dialog.sheet.import {
   color: var(--ink);
   font-size: var(--fs-sub);
   line-height: 1.45;
+}
+
+/* CSV の注意（送らない = 警告の色にしない） */
+.imp-notice.local {
+  border-color: var(--line-2);
+  background: var(--s1);
 }
 
 .imp-acts {
@@ -240,6 +255,48 @@ ul.imp-why {
 
 .imp-in.date {
   width: 10.5em;
+}
+
+.imp-in.time {
+  width: 6.5em;
+}
+
+/* ===== 列の対応（#403） ===== */
+.imp-map-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--sp-2);
+  align-items: center;
+}
+
+.imp-map-row {
+  display: contents;
+}
+
+.imp-map-label {
+  font-size: var(--fs-sub);
+  white-space: nowrap;
+}
+
+.imp-map-sel {
+  width: min(100%, 28em);
+  min-width: 0;
+}
+
+/* 例の値は欄の下の行に（狭い画面でも欄の幅を取らない） */
+.imp-map-eg {
+  grid-column: 2;
+  margin-top: -4px;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.imp-map-eg:empty {
+  display: none;
 }
 
 .imp-in:disabled {
