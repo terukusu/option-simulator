@@ -11,8 +11,9 @@ import {
 import { readoutModel } from '../../ui/view/readout';
 import { scenarioMarks } from '../../ui/view/scenarioMarks';
 import { bigReadout } from '../../ui/view/stage';
+import { touchLine } from '../../ui/view/touch';
 import { extremeBases, nonFinitePaths } from '../support/extremeScenarios';
-import { M1, M2, makeMarket } from '../support/market';
+import { M1, M2, makeMarket, touchMonthsOfMarket } from '../support/market';
 import { PERF_LEGS } from '../support/perfPosition';
 
 /** #52 AC-8・AC-9: 読み取りの帯（シナリオ点の値）の表示モデル。合成の板・架空の値。 */
@@ -154,5 +155,69 @@ describe('読み取りの副題の ΔX%（#144）', () => {
     expect(sub(-0.99 * x0).sub).toMatch(/\/−99\.0%\)$/);
     expect(sub(-0.4 * x0).sub).toMatch(/\/−40\.0%\)$/);
     expect(sub(1.5 * x0).sub).toMatch(/\/\+150%\)$/);
+  });
+});
+
+describe('到達確率の行（#399）', () => {
+  const months = touchMonthsOfMarket(makeMarket());
+  const ro = (sc: Scenario, m: typeof months | undefined = months) =>
+    readoutModel({
+      base,
+      metrics: metricsModel({ base, scenario: sc, unit: 'auto' }),
+      scenario: sc,
+      touchMonths: m,
+    });
+
+  it('d > 0・ΔX ≠ 0 でシナリオ点 X₀ + ΔX の `d 日以内に触れる N% · d 日後に外 M%`（十字線と同じ文）', () => {
+    for (const [days, dX] of [
+      [3, -2_000],
+      [1.5, -400],
+      [6, 1_500],
+    ] as const) {
+      const sc: Scenario = { ...ZERO_SCENARIO, days, dX };
+      const r = ro(sc);
+      expect(r.touch.shown).toBe(true);
+      expect(r.touch.text).toBe(touchLine(base, months, r.days, x0 + dX));
+      expect(r.touch.text).toMatch(
+        new RegExp(`^${days} 日以内に触れる (\\d+|<1)% · ${days} 日後に外 (\\d+|<1)%$`),
+      );
+    }
+  });
+
+  it('d = 0・ΔX = 0・求まらない d は行の高さだけ残して空（d の 0 跨ぎで高さが変わらない）。限月を渡さなければ出さない', () => {
+    expect(ro({ ...ZERO_SCENARIO, dX: -2_000 }).touch).toEqual({ shown: true, text: '' });
+    expect(ro({ ...ZERO_SCENARIO, dX: -2_000, dSigma: 3 }).touch).toEqual({
+      shown: true,
+      text: '',
+    });
+    expect(ro({ ...ZERO_SCENARIO, days: 3 }).touch).toEqual({ shown: true, text: '' });
+    expect(ro({ ...ZERO_SCENARIO, days: 3, dX: -2_000 }, months.slice(1)).touch.shown).toBe(true);
+    // σ を取る限月の SQ を越える d（2 限月の足があり、限月は 1 限月だけ）
+    expect(ro({ ...ZERO_SCENARIO, days: 40, dX: -2_000 }, months.slice(0, 1)).touch).toEqual({
+      shown: true,
+      text: '',
+    });
+    const sc3: Scenario = { ...ZERO_SCENARIO, days: 3, dX: -2_000 };
+    const noMonths = readoutModel({
+      base,
+      metrics: metricsModel({ base, scenario: sc3, unit: 'auto' }),
+      scenario: sc3,
+    });
+    expect(noMonths.touch).toEqual({ shown: false, text: '' });
+    expect(ro({ ...ZERO_SCENARIO, days: 3, dX: -2_000 }, []).touch.shown).toBe(false);
+    const empty = readoutModel({
+      base: null,
+      metrics: metricsModel({ base: null, scenario: ZERO_SCENARIO, unit: 'auto' }),
+      scenario: { ...ZERO_SCENARIO, days: 3 },
+      touchMonths: months,
+    });
+    // 足 0 本でも板の限月があれば行の高さを確保（空）。限月が無ければ出さない
+    expect(empty.touch).toEqual({ shown: true, text: '' });
+    const emptyNoMonths = readoutModel({
+      base: null,
+      metrics: metricsModel({ base: null, scenario: ZERO_SCENARIO, unit: 'auto' }),
+      scenario: { ...ZERO_SCENARIO, days: 3 },
+    });
+    expect(emptyNoMonths.touch).toEqual({ shown: false, text: '' });
   });
 });

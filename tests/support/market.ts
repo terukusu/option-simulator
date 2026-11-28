@@ -4,9 +4,11 @@
  * 横軸の基準 X₀ = 1 限月の F。
  */
 
+import { findAtm } from '../../model/atm';
 import type { MarketContext } from '../../model/position';
 import { buildSmile, type SmileFit } from '../../model/smile';
 import { DAY_MS, jstInstant } from '../../model/time';
+import type { TouchMonth } from '../../model/touchProbability';
 import type { StrikeRow } from '../../model/types';
 import { synthChain } from './synthChain';
 
@@ -60,4 +62,15 @@ export function quoteOf(rows: StrikeRow[], k: number, type: 'call' | 'put') {
   const q = row[type];
   if (q.bid === null || q.ask === null) throw new Error(`両側気配が無い: ${k} ${type}`);
   return { bid: q.bid, ask: q.ask, mid: (q.bid + q.ask) / 2 };
+}
+
+/** 到達確率（#399）の限月: makeMarket の ctx.options と板の ATM（5.9。X₀,i = F_i に最も近い行使価格）の σ_smile。 */
+export function touchMonthsOfMarket(m: TestMarket): TouchMonth[] {
+  return [M1, M2].map((mm) => {
+    const o = m.ctx.options[mm.id];
+    if (!o) throw new Error('限月が無い');
+    const k = findAtm(m.rows[mm.id] ?? [], o.forward)?.k;
+    const atm = o.smile && k !== undefined ? o.smile.sigma(Math.log(k / o.forward)) : null;
+    return { sqTime: o.sqTime, forward: o.forward, smile: o.smile, atmIv: atm };
+  });
 }

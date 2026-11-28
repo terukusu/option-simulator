@@ -12,9 +12,12 @@
  *   積み上げた箱。縦線と反対の側（左右）の上端。箱が縦線に届き、横線・点を覆うなら下端（足マーカーの帯の上）。箱が障害物
  *   （IV レールの吹き出し・追証の札・交点のラベル）に重なるならもう一方の高さ。タッチで置いた十字線（pinned）は箱の右上に × を出す。
  *   消すのは × を含むほかの所のタップ（#217。移さない）
+ * - 到達確率の行（#399。design 5.16）: d > 0 なら線の行の下に `d 日以内に触れる N% · d 日後に外 M%`（縦線の X の価格。
+ *   d = 描いている指定日の d）。d = 0・求まらない（2 限月の SQ を越える・σ が無い）ときは出さない。1 行で箱が描画域
+ *   （両端の余白を除く）に入らなければ「触れる」「外」の 2 行に割る（360px で d が小数 2 桁・× ありのとき）
  */
 
-import type { Scenario } from '../../model';
+import type { Scenario, TouchMonth } from '../../model';
 import { type Domain, linear } from '../chart/scale';
 import { fmtNum } from './format';
 import { IV_TAG_H, IV_TAG_PAD_X, IV_TAG_PAD_Y, labelPx } from './ivHistory';
@@ -22,6 +25,7 @@ import { fmtAmount } from './metrics';
 import type { PnlBase, PnlChartModel, PnlLineKind } from './pnlChart';
 import { labelWidth, lineValuesAt, type MarkEdge, markText } from './scenarioMarks';
 import { MARKER_BAND_PX, type MarkObstacle } from './stage';
+import { touchLineParts } from './touch';
 
 /** X の格子（円。ΔX と同じ 10 円） */
 export const CROSS_X_STEP = 10;
@@ -80,6 +84,8 @@ export interface PnlCrosshair {
     anchor: 'start' | 'end';
     /** × の中心（pinned のときだけ） */
     close: { x: number; y: number } | null;
+    /** 到達確率の行（#399。線の行の下。d = 0・求まらなければ null）。text = 1 行の文、rows = 描く行（1 行か、割った 2 行） */
+    touch: { text: string; y: number; rows: Array<{ text: string; y: number }> } | null;
     box: MarkObstacle;
   };
 }
@@ -94,6 +100,8 @@ export interface PnlCrosshairInput {
   height: number;
   /** 読み取りが避ける箱（IV レールの吹き出し・追証の札） */
   obstacles?: readonly MarkObstacle[];
+  /** 到達確率の σ を取る板の限月（#399。無ければ到達確率の行を出さない） */
+  touchMonths?: readonly TouchMonth[];
 }
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -159,10 +167,26 @@ export function pnlCrosshair(p: PnlCrosshairInput): PnlCrosshair | null {
     return { kind: v.kind, value: v.y, text: markText(v.kind, v.y, unit, edge) };
   });
 
+  const parts = touchLineParts(base, p.touchMonths, chart.days, x);
+  const touchText = parts === null ? null : parts.join(' · ');
+
   // 読み取りの箱: 縦線と反対の側の上端（横線・点が箱の高さに入るなら下端）
-  const textW = Math.max(0, ...rows.map((r) => labelWidth(r.text) * READ_FONT_RATIO));
-  const boxW = r1(textW + 2 * READ_PAD + (cursor.pinned ? READ_CLOSE_W : 0));
-  const boxH = Math.max(rows.length, 1) * READ_ROW + 2 * READ_PAD;
+  const closeW = cursor.pinned ? READ_CLOSE_W : 0;
+  const widthOf = (ts: readonly string[]) =>
+    Math.max(0, ...ts.map((t) => labelWidth(t) * READ_FONT_RATIO)) + 2 * READ_PAD + closeW;
+  const lineTexts = rows.map((r) => r.text);
+  let touchRows: string[] = touchText === null ? [] : [touchText];
+  // 1 行で描画域（両端の READ_PAD を除く）に入らなければ 2 行に割る
+  if (
+    parts !== null &&
+    parts.length > 1 &&
+    widthOf([...lineTexts, ...touchRows]) > plot.width - 2 * READ_PAD
+  ) {
+    touchRows = parts;
+  }
+  const texts = [...lineTexts, ...touchRows];
+  const boxW = r1(widthOf(texts));
+  const boxH = Math.max(texts.length, 1) * READ_ROW + 2 * READ_PAD;
   const leftSide = px > plot.left + plot.width / 2;
   const bx0 = leftSide ? plot.left + READ_PAD : Math.max(plot.left, right - READ_PAD - boxW);
   const topY = plot.top + READ_PAD;
@@ -210,6 +234,17 @@ export function pnlCrosshair(p: PnlCrosshairInput): PnlCrosshair | null {
       close: cursor.pinned
         ? { x: r1(box.x1 - READ_PAD - READ_CLOSE_W / 2), y: r1(box.y0 + READ_PAD + READ_ROW / 2) }
         : null,
+      touch:
+        touchText === null
+          ? null
+          : {
+              text: touchText,
+              y: r1(box.y0 + READ_PAD + READ_ROW * rows.length + READ_ROW / 2),
+              rows: touchRows.map((t, i) => ({
+                text: t,
+                y: r1(box.y0 + READ_PAD + READ_ROW * (rows.length + i) + READ_ROW / 2),
+              })),
+            },
       box,
     },
   };

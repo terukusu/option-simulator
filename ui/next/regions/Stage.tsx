@@ -194,6 +194,7 @@ export function Stage(p: {
             base={base}
             boardX0={c.positions?.ctx.x0 ?? Number.NaN}
             chain={c.chain}
+            touchMonths={c.touchMonths}
             scenario={scenario}
             legs={c.curLegs}
             legCount={c.curLegs.length}
@@ -221,7 +222,7 @@ export function Stage(p: {
             dispatch={dispatch}
           />
         )}
-        <BigReadout items={items} />
+        <BigReadout items={items} touch={c.readout.touch} />
       </div>
     </>
   );

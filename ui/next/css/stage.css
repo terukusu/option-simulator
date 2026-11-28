@@ -777,7 +777,21 @@ section.stage > .panel-body.stage-main {
   stroke-linejoin: round;
 }
 
-.chart .xh-read.end .xh-val {
+/* 到達確率の行（#399）: 線の行の下。線の色ではなく文字の色 */
+.chart .xh-touch {
+  fill: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: var(--s1);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.chart .xh-read.end .xh-val,
+.chart .xh-read.end .xh-touch {
   text-anchor: end;
 }
 
@@ -1009,9 +1023,47 @@ section.stage > .panel-body.stage-main {
   display: none;
 }
 
+/*
+ * 到達確率の行（#399。docs/design.md 5.16）: 項目の下の 2 段目に、見えている列（3 つ / 5 つ）にまたがる 1 行。
+ * 列の幅は決めない（contain）。項目は列の向きの自動配置で 1 段目に並ぶ（2 段目はこの行が埋める）
+ */
+.readout .ro-touch {
+  grid-row: 2;
+  grid-column: 1 / 4;
+  min-width: 0;
+  overflow: hidden;
+  contain: inline-size;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 @container stage (min-width: 480px) {
   .readout .ro.x1 {
     display: block;
+  }
+
+  .readout .ro-touch {
+    grid-column: 1 / 6;
+  }
+}
+
+/* 行があるときの段の間（列の間の gap のままだと 1 段目の副題から離れすぎる。横向きの縦の列は後ろの規則の gap が勝つ） */
+.readout:has(> .ro-touch) {
+  row-gap: 2px;
+}
+
+/* シート全開のミニ（線と数字だけ）と、高さ 660px 未満の窓（スマホの横向き・縦向きの 360×640・文字の拡大 200% の
+   720×450 など。行の分だけ描画域が十字線の箱 ≈ 78px を割る = 360×640 の覗く状態で 84 → 68px）では出さない（十字線の値で読む） */
+.layout[data-sheet="full"] .readout .ro-touch {
+  display: none;
+}
+
+@media (max-height: 659.98px) {
+  .readout .ro-touch {
+    display: none;
   }
 }
 

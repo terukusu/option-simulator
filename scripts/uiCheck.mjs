@@ -66,6 +66,10 @@
 //                                          縦・横・折り返し。--flows: 1440 のホバー（縦線 = マウスの X・横線 = マウスの高さ・外れて 0・
 //                                          ドラッグのパン・長押しのシナリオ点）、390 のタッチ（タップで置く・交点のドラッグ・読み取りの
 //                                          タップで消す・長押しのシナリオ点・パン・描画域の外のタップで消す）
+//                                          #399: 360×780 のタッチ（× あり）・d 2.35 で 5 か所にタップし、到達確率の行（.xh-touch。
+//                                          1〜2 行）と × が描画域の内側（--cross にも）
+//                                          #399: 375×667・360×640 のタッチのシートを覗いた状態で縦・横 0px・読み取り 3 つ・描画域 ≥ 80px・
+//                                          到達確率の行は 375×667 であり 360×640 でなし
 //                                          #349: 十字線の札と目盛りの文字（.ax・.hm-tick・.ind-ty）が 0.5px を超えて重ならない
 //                                          （損益・IV 推移・スマイル・追証マップ・面・先物の段・銘柄の推移の札の検査に足した）。損益は
 //                                          十字線なしで文字の数 = 格子の線の数、横線を縦の目盛り +6px・縦線を横の目盛り +5px・横線を
@@ -1637,8 +1641,15 @@ async function measureAll() {
     await optSweep();
     // 損益グラフの十字線（#201 AC-5）
     await pnlCrossAll();
+    // 到達確率の行（#399）: 360 のタッチ・d 小数 2 桁・× ありで箱が描画域の内側
+    await pnlTouchProbAll();
+    // 到達確率の行（#399）: 背の低い縦向きのスマホの覗いた状態で描画域 ≥ 80px
+    await lowPhoneTouchAll();
     console.log(
-      `損益グラフの十字線の検査（#201）: ${pnlCrossStats.pass} / ${pnlCrossStats.total} 状態で pass`,
+      `背の低いスマホの検査（#399）: ${lowPhoneStats.pass} / ${lowPhoneStats.total} 状態で pass`,
+    );
+    console.log(
+      `損益グラフの十字線の検査（#201・#399）: ${pnlCrossStats.pass} / ${pnlCrossStats.total} 状態で pass`,
     );
     // 十字線をそろえる（#217 AC-5）: スマイル・追証マップ・面のホバー
     await cross217All();
@@ -17578,6 +17589,139 @@ const pnlCrossDesc = (st) =>
         .join(' / ')}`
     : '-';
 
+/**
+ * #399: 到達確率の行の十字線の箱。360×780（タッチ = タップで置いた × あり）× ダーク / ライト、d が小数 2 桁（2.35。
+ * 足 2 本の作業の d だけを変える）で描画域の 5 か所にタップし、十字線の検査（pnlCrossOk）に加えて、到達確率の行
+ * （.xh-touch。1 行か「触れる」「外」の 2 行）が出て文が `2.35 日以内に触れる …`、× を含む読み取りの全部の文字が描画域と
+ * svg の内側か。<1% の点（描画域の端）を含む
+ */
+async function pnlTouchProbAll() {
+  const ws = JSON.parse(twoLegs);
+  ws.tabs[0].position.scenario.days = 2.35;
+  const storage = JSON.stringify(ws);
+  for (const theme of ['dark', 'light']) {
+    const ctx = await touchContext(
+      { [WORKSPACE_KEY]: storage, [PREFS_KEY]: prefsText(theme) },
+      { width: 360, height: 780 },
+    );
+    const page = await ctx.newPage();
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    const st0 = await pnlCrossState(page);
+    const tag = `#399 ${theme} 360x780 touch d 2.35`;
+    if (!st0) {
+      pnlCrossStats.total++;
+      failed = true;
+      console.log(`${tag}: 損益グラフが無い  ← NG`);
+      await ctx.close();
+      continue;
+    }
+    const { plot } = st0;
+    const cdp = await ctx.newCDPSession(page);
+    const touch = (type, touchPoints) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    for (const [fx, fy] of [
+      [0.04, 0.3],
+      [0.25, 0.7],
+      [0.5, 0.3],
+      [0.75, 0.7],
+      [0.96, 0.3],
+    ]) {
+      const p = {
+        x: Math.round(st0.left + plot.x + plot.w * fx),
+        y: Math.round(st0.top + plot.y + plot.h * fy),
+      };
+      await touch('touchStart', [{ ...p, id: 0 }]);
+      await page.waitForTimeout(40);
+      await touch('touchEnd', []);
+      await page.waitForTimeout(400);
+      const st = await pnlCrossState(page);
+      const extra = await page.evaluate(() => {
+        const c = document.querySelector('section.stage .chart');
+        const clip = c?.querySelector(':scope > svg svg.clip');
+        const r = {
+          x: Number(clip?.getAttribute('x')),
+          y: Number(clip?.getAttribute('y')),
+          w: Number(clip?.getAttribute('width')),
+          h: Number(clip?.getAttribute('height')),
+        };
+        const inR = (b) =>
+          b.x >= r.x - 0.5 &&
+          b.y >= r.y - 0.5 &&
+          b.x + b.width <= r.x + r.w + 0.5 &&
+          b.y + b.height <= r.y + r.h + 0.5;
+        const close = [...(c?.querySelectorAll('.xh-close') ?? [])].map((t) => inR(t.getBBox()));
+        return { close };
+      });
+      const bad = pnlCrossOk(st);
+      const touches = (st?.reads ?? []).filter((r) => r.cls.includes('xh-touch'));
+      if (touches.length < 1 || touches.length > 2) bad.push(`到達確率の行 ${touches.length} 行`);
+      if (touches.length && !/^2\.35 日以内に触れる (\d+|<1|>99)%/.test(touches[0].text))
+        bad.push(`到達確率の文「${touches[0].text}」`);
+      if (extra.close.length !== 1 || !extra.close.every(Boolean)) bad.push('× が描画域の外');
+      pnlCrossStats.total++;
+      if (bad.length === 0) pnlCrossStats.pass++;
+      else failed = true;
+      console.log(
+        `${tag} タップ（${fx}, ${fy}）: ${pnlCrossDesc(st)} ${bad.length ? `${bad.join('・')}  ← NG` : 'pass'}`,
+      );
+      // 次のタップで消えるので、もう一度タップして消してから次の点へ
+      await touch('touchStart', [{ ...p, id: 0 }]);
+      await page.waitForTimeout(40);
+      await touch('touchEnd', []);
+      await page.waitForTimeout(400);
+    }
+    await ctx.close();
+  }
+}
+
+/**
+ * #399: 背の低い縦向きのスマホ（375×667・360×640。タッチ）のシートを覗いた状態（スマホの既定）で、縦・横スクロール 0px・
+ * 折り返し（report）、読み取り 3 つ（readoutCheck）、損益グラフの描画域の高さ ≥ 80px（十字線の箱 = 線 3 行 + 到達確率の
+ * 2 行 ≈ 78px が入る）。到達確率の行（.ro-touch）は 375×667 で出て、高さ 660px 未満の 360×640 では出ない
+ */
+async function lowPhoneTouchAll() {
+  for (const [w, h] of [
+    [375, 667],
+    [360, 640],
+  ]) {
+    const ctx = await touchContext(
+      { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText('dark') },
+      {
+        width: w,
+        height: h,
+      },
+    );
+    const page = await ctx.newPage();
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    const tag = `#399 next dark peek touch ${w}x${h}`;
+    await report(page, tag, w, h, `next-${w}x${h}-dark-peek-touch`);
+    await readoutCheck(page, `${tag}`, 3);
+    const st = await page.evaluate(() => {
+      const clip = document.querySelector('section.stage .chart > svg svg.clip');
+      const row = document.querySelector('.readout .ro-touch');
+      return {
+        sheet: document.querySelector('.layout')?.getAttribute('data-sheet') ?? '',
+        plotH: Number(clip?.getAttribute('height') ?? 0),
+        row: row ? getComputedStyle(row).display !== 'none' : false,
+        rowText: (row?.textContent ?? '').trim(),
+      };
+    });
+    // 高さ 660px 未満の窓では行を出さない（stage.css の (max-height: 659.98px)）
+    const wantRow = h >= 660;
+    const ok = st.sheet === 'peek' && st.plotH >= 80 && st.row === wantRow;
+    lowPhoneStats.total++;
+    if (ok) lowPhoneStats.pass++;
+    else failed = true;
+    console.log(
+      `${tag}: シート ${st.sheet}・描画域の高さ ${st.plotH}px（≥ 80）・到達確率の行 ${st.row ? `「${st.rowText}」` : 'なし'}（${wantRow ? 'あり' : 'なし'}のはず） ${ok ? 'pass' : '← NG'}`,
+    );
+    await ctx.close();
+  }
+}
+const lowPhoneStats = { pass: 0, total: 0 };
+
 /** 既定の実行（#201 AC-5）: 360 / 1440 × ダーク / ライトでマウスを 4 か所に載せ、十字線・札・読み取りと縦・横・折り返し */
 async function pnlCrossAll() {
   for (const [w, h] of [
@@ -21630,6 +21774,11 @@ try {
       await cross217All();
       console.log(
         `十字線（スマイル・追証マップ・面）の検査（#217）: ${cross217Stats.pass} / ${cross217Stats.total} 状態で pass`,
+      );
+      // 到達確率の行（#399）の十字線の箱
+      await pnlTouchProbAll();
+      console.log(
+        `損益グラフの到達確率の行の検査（#399）: ${pnlCrossStats.pass} / ${pnlCrossStats.total} 状態で pass`,
       );
       // 銘柄の推移の 2 段の十字線（#319 AC 6）
       await optCrossAll();

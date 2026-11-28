@@ -35,7 +35,7 @@ export const TABLET_UP_MEDIA = `${PC_QUERY}, ${TABLET_MEDIA}`;
 
 /**
  * CSS の @media に書いてよい条件（`prefers-*` を除く）。段の 4 つ・横向き・PC の中の細かい幅（IV 推移のツールの行）と、
- * PC でない（スマホ + タブレット）
+ * PC でない（スマホ + タブレット）、背の低い窓（#399）
  */
 export const CSS_MEDIA: readonly string[] = [
   PHONE_QUERY,
@@ -46,4 +46,6 @@ export const CSS_MEDIA: readonly string[] = [
   '(max-width: 1199.98px)',
   '(min-width: 1200px) and (max-width: 1439.98px)',
   '(min-width: 1200px) and (max-width: 1279.98px)',
+  // 背の低い窓（段によらない。#399: 読み取りの到達確率の行を出さない = 描画域の高さを 1 行分も削れない。横向き・縦向きの 360×640・文字の拡大 200% の 720×450）
+  '(max-height: 659.98px)',
 ];
