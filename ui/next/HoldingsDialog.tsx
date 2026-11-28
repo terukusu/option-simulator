@@ -19,7 +19,7 @@ import {
   TOTAL_LABEL,
 } from '../view/holdings';
 import { MARK_BASIS_TEXT } from '../view/mark';
-import { IMPORT_LABEL } from '../view/positionImport';
+import { CSV_IMPORT_LABEL, IMPORT_LABEL } from '../view/positionImport';
 import { Dialog } from './parts/Dialog';
 import { Icon } from './parts/Icon';
 import { ManualLinks } from './parts/ManualLinks';
@@ -53,6 +53,9 @@ export interface HoldingsDialogProps {
   /** 画像から建玉を読み取る…（#318。この一覧を閉じて読み取りのダイアログを開く）と押せない理由（null = 押せる） */
   onImport: () => void;
   importBlocked: string | null;
+  /** 約定明細の CSV から建玉を作る…（#403。この一覧を閉じて開く）と押せない理由（null = 押せる） */
+  onImportCsv: () => void;
+  importCsvBlocked: string | null;
   /** 開いている間のトースト（モーダルの外は押せないので、ダイアログの中に描く） */
   toasts: ComponentChildren;
 }
@@ -203,6 +206,16 @@ function HoldingsBody(p: HoldingsDialogProps) {
           onClick={p.onImport}
         >
           {IMPORT_LABEL}
+        </button>
+        <button
+          type="button"
+          class="btn sm"
+          data-act="import-csv"
+          disabled={p.importCsvBlocked !== null}
+          title={p.importCsvBlocked ?? undefined}
+          onClick={p.onImportCsv}
+        >
+          {CSV_IMPORT_LABEL}
         </button>
       </div>
       {view.empty ? (

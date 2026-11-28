@@ -262,7 +262,10 @@
 //                                          の直上に見える → [読み取る]（dev の /fixtures/ai/read_positions: 5 行・読めない欄 1 つ）→
 //                                          送った本文が画像 1 枚・500,000 B 以下・EXIF の印なし → 確認表の縦・横 0px（表は枠の中で
 //                                          横に送る）→ 建てた日を埋めて [新しいタブに入れる]（保有の印・5 本）→ 端末の保存に画像なし →
-//                                          [元に戻す]。AI が無効なら [読み取る] が押せない・戻る 1 回で閉じる。--shots で import-*.png
+//                                          [元に戻す]。AI が無効なら [読み取る] が押せない・戻る 1 回で閉じる。--shots で import-*.png。
+//                                          #403 約定明細の CSV: [約定明細の CSV から建玉を作る…] → 合成の CSV → 確認表（決済済みは
+//                                          隠れる・残りの印）の縦・横 0px → [新しいタブに入れる]（残りの 2 本・約定日時の分）・POST なし。
+//                                          360 で単価の欠けた CSV の列の対応の段
 //   --url <base>                           dev サーバーを起こさず、その URL を使う（例 http://127.0.0.1:5173/?parts）
 //   --dom <file>                           body の下の要素の tag.class の並びを書き出す（DOM の変化の比較用）
 //   --shots <dir>                          スクリーンショットを書く（合成の板だけ。リポジトリに入れない）
@@ -7304,19 +7307,246 @@ async function importDisabledFlow(vp) {
   await ctx.close();
 }
 
+// ---- #403 約定明細の CSV から建玉を作る（--import と --flows）
+// 保有ポジション…（⋯）→ [約定明細の CSV から建玉を作る…] → 合成の CSV（架空の値。ファイルはリポジトリに置かない）→
+// 確認表（返済で決済済みの行は隠れ、残りの印）→ [新しいタブに入れる]（保有の印・残りの 2 本・建てた日時 = 約定日時の分）。
+// 選んでから入れるまでに POST が出ない（CSV を送らない）。見出しの欠けた CSV は列の対応の段（360 で縦・横 0px）
+
+const CSV_SYNTH = [
+  '約定履歴（架空の値）',
+  '約定日時,銘柄,取引,売買,約定数量,約定単価',
+  '2026/10/06 21:10:00,日経225mini 2026年12月限,新規,買,1,"38,000"',
+  '2026/10/05 10:00:00,日経225OP 26/12 P 64000,返済,買,4,900',
+  '2026/10/02 13:45:00,日経225OP 26/12 P 64000,新規,売,2,1600',
+  '2026/10/01 09:05:00,日経225OP 26/12 P 64000,新規,売,3,1500',
+].join('\r\n');
+/** 売買の列が「売」「買」だけの CSV（新規 / 返済が読めない = 列の対応の段に寄せる。#403 レビュー N3） */
+const CSV_SIDE_ONLY = [
+  '約定日,銘柄,売買,数量,単価',
+  '2026/10/02,日経225OP 26/12 P 64000,売,2,1600',
+].join('\n');
+/** 単価の見出しが言葉に当たらない CSV（列の対応の段を出す） */
+const CSV_NO_PRICE = [
+  '約定日,銘柄,区分,数量,金額A',
+  '2026/10/02,日経225OP 26/12 P 64000,新規売,2,1600',
+].join('\n');
+
+async function importCsvOpen(page) {
+  await page.click('button[aria-label="メニュー"]');
+  await page.click('header.top > .menu-wrap [role^="menuitem"]:has-text("保有ポジション…")');
+  await page.waitForSelector(`${HOLDINGS} button[data-act="import-csv"]`, { timeout: 3000 });
+  await page.click(`${HOLDINGS} button[data-act="import-csv"]`);
+  return page
+    .waitForSelector(IMPORT_DLG, { timeout: 3000 })
+    .then(() => true)
+    .catch(() => false);
+}
+
+/** 約定明細の CSV から建玉を作る（#403 AC5） */
+async function importCsvFlow(vp, theme = 'dark') {
+  const tag = `#403 ${vp.width}x${vp.height} ${theme}`;
+  const ctx = await newContext(
+    vp,
+    { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText(theme) },
+    theme,
+  );
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(pageUrl('next'));
+  await waitReady(page, 'next');
+  const opened = await importCsvOpen(page);
+  check(
+    `${tag}: 保有ポジションの一覧から CSV のダイアログが開く（一覧は閉じる）`,
+    opened && (await page.locator(HOLDINGS).count()) === 0,
+  );
+  if (!opened) {
+    await ctx.close();
+    return;
+  }
+  const notice = (await page.textContent(`${IMPORT_DLG} .imp-notice`).catch(() => '')) ?? '';
+  check(
+    `${tag}: 注意の文に「送りません」「保存もしません」「先入れ先出し」`,
+    ['送りません', '保存もしません', '先入れ先出し'].every((w) => notice.includes(w)),
+  );
+  const posts = [];
+  page.on('request', (r) => {
+    if (r.method() !== 'GET') posts.push(`${r.method()} ${r.url()}`);
+  });
+  // 利用者は [CSV を選ぶ]（label の中の input）を押すので、フォーカスはその input にある（選ぶと段が変わって消える）
+  await page.focus(`${IMPORT_DLG} input[type="file"]`).catch(() => {});
+  await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
+    name: 'synthetic-trades.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(CSV_SYNTH, 'utf8'),
+  });
+  await page
+    .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 5000 })
+    .catch(() => {});
+  await page.waitForTimeout(150);
+  await settleMotion(page);
+  const table = () =>
+    page.evaluate(
+      (dlg) => ({
+        rows: [...document.querySelectorAll(`${dlg} .imp-table tbody tr`)].map((tr) =>
+          tr.getAttribute('data-row'),
+        ),
+        chips: [...document.querySelectorAll(`${dlg} .imp-no .tag`)].map((t) => t.textContent),
+        heads: [...document.querySelectorAll(`${dlg} .imp-table thead th`)].map(
+          (t) => t.textContent,
+        ),
+      }),
+      IMPORT_DLG,
+    );
+  const focus1 = await page.evaluate(() => {
+    const a = document.activeElement;
+    return a?.matches('dialog.sheet.import section.imp-confirm')
+      ? ''
+      : `${a?.tagName.toLowerCase()}.${a?.className}`;
+  });
+  check(
+    `${tag}: 確認表の段に変わるとフォーカスは確認表の section（#403 レビュー N6）`,
+    focus1 === '',
+    focus1,
+  );
+  const t1 = await table();
+  check(
+    `${tag}: 確認表は残りのある約定 2 行（新しい順を古い順に・決済済みと返済は隠す）・区分と時刻の列・印「残り 1 / 2 枚」`,
+    t1.rows.join(',') === '2,4' &&
+      t1.chips.includes('残り 1 / 2 枚') &&
+      ['区分', '時刻', '約定日', '単価'].every((h) => t1.heads.includes(h)),
+    `行 ${t1.rows.join(',')}・印 ${t1.chips.join(' ')}`,
+  );
+  const cut = await importCuts(page);
+  const ok1 = await report(
+    page,
+    `next ${theme} 約定明細の CSV から建玉を作る（確認表）`,
+    vp.width,
+    vp.height,
+    `import-csv-${vp.width}x${vp.height}-${theme}-table`,
+    false,
+  );
+  check(
+    `${tag}: 確認表 縦・横 0px（表は枠の中で横に送る）・切れない`,
+    ok1 && cut.length === 0,
+    cut.join('・'),
+  );
+  await page.check(`${IMPORT_DLG} input[data-act="show-all"]`).catch(() => {});
+  await page.waitForTimeout(100);
+  const t2 = await table();
+  check(
+    `${tag}: 「決済済み・返済…の行も出す」で 4 行・印「決済済み」「返済」`,
+    t2.rows.length === 4 && t2.chips.includes('決済済み') && t2.chips.includes('返済'),
+    `行 ${t2.rows.join(',')}・印 ${t2.chips.join(' ')}`,
+  );
+  const tabsBefore = await shapeSaved(page);
+  await page.click(`${IMPORT_DLG} button[data-act="apply"]`).catch(() => {});
+  await page.waitForTimeout(200);
+  const closed = (await page.locator(IMPORT_DLG).count()) === 0;
+  const after = await shapeSaved(page);
+  const ws = await page.evaluate(
+    (k) => JSON.parse(localStorage.getItem(k) ?? 'null'),
+    WORKSPACE_KEY,
+  );
+  const tabNow = ws?.tabs?.[ws.active];
+  const legs = tabNow?.position?.legs ?? [];
+  check(
+    `${tag}: [新しいタブに入れる] → 保有の印・残りの 2 本（1 枚・1 枚）・建てた日時 = 約定日時の分（JST）`,
+    closed &&
+      after.tabs === tabsBefore.tabs + 1 &&
+      tabNow?.position?.held === true &&
+      legs.length === 2 &&
+      legs[0]?.leg?.qty === 1 &&
+      legs[0]?.leg?.opened_at === '2026-10-02T04:45:00.000Z' &&
+      legs[1]?.leg?.opened_at === '2026-10-06T12:10:00.000Z',
+    `閉じた ${closed}・タブ ${tabsBefore.tabs}→${after.tabs}・held ${tabNow?.position?.held}・足 ${legs.length}・opened_at ${legs.map((l) => l?.leg?.opened_at).join(' ')}`,
+  );
+  check(
+    `${tag}: CSV を選んでから入れるまで POST などが出ない（送らない）`,
+    posts.length === 0,
+    posts.join(' / '),
+  );
+  const k = await storageHas(page, '約定履歴');
+  check(`${tag}: 端末の保存に CSV の中身が無い`, k === null, k ?? '');
+  // 列の対応の段（360 だけ）: 単価が分からない CSV → 段が出る・[確認表へ] が押せない → 列を選ぶと押せる
+  if (vp.width === 360) {
+    await importCsvOpen(page);
+    await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
+      name: 'no-price.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(CSV_NO_PRICE, 'utf8'),
+    });
+    const map = await page
+      .waitForSelector(`${IMPORT_DLG} .imp-map`, { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    const dis = await page.isDisabled(`${IMPORT_DLG} button[data-act="next"]`).catch(() => false);
+    await settleMotion(page);
+    const cutM = await importCuts(page);
+    const okM = await report(
+      page,
+      `next ${theme} 約定明細の CSV（列の対応）`,
+      vp.width,
+      vp.height,
+      `import-csv-${vp.width}x${vp.height}-${theme}-map`,
+      false,
+    );
+    await page.selectOption(`${IMPORT_DLG} select[data-field="price"]`, '4').catch(() => {});
+    const en = !(await page.isDisabled(`${IMPORT_DLG} button[data-act="next"]`).catch(() => true));
+    await page.click(`${IMPORT_DLG} button[data-act="next"]`).catch(() => {});
+    const toTable = await page
+      .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    // 売買が「売」「買」だけ → 列の対応の段と知らせ → （全部 新規）で確認表へ（#403 レビュー N3）
+    await page.click(`${IMPORT_DLG} button[data-act="back"]`).catch(() => {});
+    await page.click(`${IMPORT_DLG} button[data-act="back"]`).catch(() => {});
+    await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
+      name: 'side-only.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(CSV_SIDE_ONLY, 'utf8'),
+    });
+    const sideMap = await page
+      .waitForSelector(`${IMPORT_DLG} .imp-map .imp-msg`, { timeout: 3000 })
+      .then((h) => h.textContent())
+      .catch(() => '');
+    await page.selectOption(`${IMPORT_DLG} select[data-field="trade"]`, 'all_open').catch(() => {});
+    await page.click(`${IMPORT_DLG} button[data-act="next"]`).catch(() => {});
+    const sideTable = await page
+      .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    check(
+      `${tag}: 売買が「売」「買」だけの CSV は列の対応の段で知らせ（新規 / 返済が読めません）→（全部 新規）で確認表`,
+      (sideMap ?? '').includes('新規 / 返済が読めません') && sideTable,
+      sideMap ?? '',
+    );
+    check(
+      `${tag}: 単価の欠けた CSV は列の対応の段（縦・横 0px・[確認表へ] は列を選ぶまで押せない）→ 確認表`,
+      map && dis && okM && cutM.length === 0 && en && toTable,
+      `段 ${map}・押せない ${dis}・選んで押せる ${en}・確認表 ${toTable} ${cutM.join('・')}`,
+    );
+  }
+  check(`${tag}: ページのエラー 0`, errors.length === 0, errors.join(' / '));
+  await ctx.close();
+}
+
 async function importAll() {
   const start = results.length;
   for (const vp of [
     { width: 360, height: 780 },
     { width: 768, height: 1024 },
     { width: 1280, height: 800 },
-  ])
+  ]) {
     await importFlows(vp);
+    await importCsvFlow(vp);
+  }
   await importFlows({ width: 360, height: 780 }, 'light');
+  await importCsvFlow({ width: 360, height: 780 }, 'light');
   await importDisabledFlow({ width: 1280, height: 800 });
   const mine = results.slice(start);
   console.log(
-    `画像から建玉を読み取るの検査（#318）: ${mine.filter(Boolean).length} / ${mine.length} で pass`,
+    `画像から建玉を読み取る・約定明細の CSV の検査（#318・#403）: ${mine.filter(Boolean).length} / ${mine.length} で pass`,
   );
 }
 

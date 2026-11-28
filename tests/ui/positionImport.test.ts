@@ -7,13 +7,19 @@ import { type Action, initialState, MAX_TABS, reduce, type State } from '../../u
 import { newTabUndoActions } from '../../ui/view/newTab';
 import { positionModel } from '../../ui/view/position';
 import {
+  CSV_NOTICE,
+  csvEntryBlocked,
   editRow,
   fillYear,
+  hiddenRow,
   IMPORT_NOTICE,
   type ImportRow,
   importEntryBlocked,
   importPlan,
   initialRows,
+  legsOverText,
+  netRows,
+  openedAtOf,
   openedAtOfDay,
   readBlocked,
   readBlockedReload,
@@ -45,6 +51,8 @@ const row = (p: Partial<ReadRow> = {}): ReadRow => ({
   qty: 2,
   price: 1500,
   opened_on: '2026-10-01',
+  trade: null,
+  opened_time: null,
   ...p,
 });
 const result = (...rows: ReadRow[]): ReadResult => ({ kind: 'positions', rows, remaining_usd: 2 });
@@ -360,5 +368,296 @@ describe('AC11・AC8: 送る前の注意・保存しない', () => {
     for (const w of ['IV 仮', '年を補った', '読めない', 'yearFilled', 'unreadable']) {
       expect(saved).not.toContain(w);
     }
+  });
+});
+
+// ---------------------------------------------------------------- #403 約定明細
+
+/** 約定明細の 1 行（新規の売り・2026-12 P 64000 が既定。値は架空） */
+const ex = (p: Partial<ReadRow> = {}): ReadRow =>
+  row({ trade: 'open', opened_time: '10:15', ...p });
+const execs = (...rows: ReadRow[]) => ({ kind: 'executions' as const, rows });
+const jstAt = (y: number, m: number, d: number, h: number, mi: number) =>
+  Date.UTC(y, m - 1, d, h, mi) - 9 * 3_600_000;
+
+describe('#403 AC2: 約定明細（1 行 = 1 約定・先入れ先出しの突き合わせ）', () => {
+  it('openedAtOf: 日の 0:00 JST + 時刻の分（時刻なしは 0:00・形の違いは null）', () => {
+    expect(openedAtOf('2026-10-05', '10:15')).toBe(jstAt(2026, 10, 5, 10, 15));
+    expect(openedAtOf('2026-10-05', null)).toBe(jst0(2026, 10, 5));
+    expect(openedAtOf('2026-10-05', '24:00')).toBeNull();
+    expect(openedAtOf('2026-10-05', '9:05')).toBeNull();
+    expect(openedAtOf('2026-02-30', '10:00')).toBeNull();
+  });
+
+  it('新規 3 枚 + 新規 2 枚 + 返済 4 枚 → 1 本目は決済済み・2 本目は残り 1 枚（建値・約定日時はその約定のまま）', () => {
+    const rows = initialRows(
+      execs(
+        ex({ qty: 3, price: 1500, opened_on: '2026-10-01', opened_time: '09:00' }),
+        ex({ qty: 2, price: 1600, opened_on: '2026-10-02', opened_time: '13:45' }),
+        ex({ trade: 'close', side: 'buy', qty: 4, price: 900, opened_on: '2026-10-05' }),
+      ),
+      t0,
+      holidays,
+    );
+    const net = netRows(rows, t0, holidays);
+    expect(net.get(1)).toEqual({ closed: 3, remaining: 0, unmatched: 0 });
+    expect(net.get(2)).toEqual({ closed: 1, remaining: 1, unmatched: 0 });
+    expect(net.get(3)).toEqual({ closed: 0, remaining: 0, unmatched: 0 });
+    const p = planOk(rows);
+    expect(p.legs).toHaveLength(1);
+    expect(p.legs[0]?.leg).toMatchObject({
+      side: 'sell',
+      qty: 1,
+      entry: 1600,
+      openedAt: jstAt(2026, 10, 2, 13, 45),
+    });
+    // 隠す行: 決済済みの新規と返済。残りのある新規は出す
+    const views = rows.map((r) => rowView(r, t0, holidays));
+    expect(rows.map((r, i) => hiddenRow(r, views[i] as never, net.get(r.key)))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+  });
+
+  it('分割の約定は 1 件ずつ別の足（同じ銘柄・同じ建値・同じ時刻でもまとめない）', () => {
+    const rows = initialRows(execs(ex({ qty: 1 }), ex({ qty: 1 }), ex({ qty: 2 })), t0, holidays);
+    const p = planOk(rows);
+    expect(p.legs.map((l) => l.leg.qty)).toEqual([1, 1, 2]);
+    expect(p.text).toBe('建玉 3 本を新しいタブに入れた');
+  });
+
+  it('相手の新規が無い返済は減らさない（相手なし）・反対の売買だけが相手・別の銘柄は相手にしない', () => {
+    const rows = initialRows(
+      execs(
+        ex({ qty: 2 }),
+        // 同じ売り（反対でない）の返済・別の行使価格の返済・先物の返済 = どれも相手なし
+        ex({ trade: 'close', side: 'sell', qty: 1, opened_time: '11:00' }),
+        ex({ trade: 'close', side: 'buy', strike: 63000, qty: 1, opened_time: '11:00' }),
+        ex({
+          product: 'fut_mini',
+          type: null,
+          strike: null,
+          trade: 'close',
+          side: 'buy',
+          qty: 1,
+          price: 66000,
+          opened_time: '11:00',
+        }),
+      ),
+      t0,
+      holidays,
+    );
+    const net = netRows(rows, t0, holidays);
+    expect(net.get(1)?.remaining).toBe(2);
+    expect([2, 3, 4].map((k) => net.get(k)?.unmatched)).toEqual([1, 1, 1]);
+    expect(planOk(rows).legs.map((l) => l.leg.qty)).toEqual([2]);
+  });
+
+  it('返済の時刻より後の新規は相手にしない・同じ時刻は新規が先・同じ時刻の新規は上の行から', () => {
+    const later = initialRows(
+      execs(
+        ex({ trade: 'close', side: 'buy', qty: 1, opened_time: '10:00' }),
+        ex({ qty: 1, opened_time: '10:30' }),
+      ),
+      t0,
+      holidays,
+    );
+    const n1 = netRows(later, t0, holidays);
+    expect(n1.get(1)?.unmatched).toBe(1);
+    expect(n1.get(2)?.remaining).toBe(1);
+    // 時刻なし（同じ日の 0:00）: 返済が上の行でも新規が先
+    const same = initialRows(
+      execs(
+        ex({ trade: 'close', side: 'buy', qty: 1, opened_time: null }),
+        ex({ qty: 1, price: 1500, opened_time: null }),
+        ex({ qty: 1, price: 1700, opened_time: null }),
+      ),
+      t0,
+      holidays,
+    );
+    const n2 = netRows(same, t0, holidays);
+    expect(n2.get(1)?.unmatched).toBe(0);
+    expect(n2.get(2)?.remaining).toBe(0);
+    expect(n2.get(3)?.remaining).toBe(1);
+    expect(planOk(same).legs[0]?.leg).toMatchObject({ entry: 1700, openedAt: jst0(2026, 10, 1) });
+  });
+
+  it('外した行は突き合わせに入らない（外した新規の分は次の新規から減らす）', () => {
+    const rows = initialRows(
+      execs(
+        ex({ qty: 1, price: 1500 }),
+        ex({ qty: 1, price: 1600, opened_time: '10:20' }),
+        ex({
+          trade: 'close',
+          side: 'buy',
+          qty: 1,
+          opened_time: '11:00',
+        }),
+      ),
+      t0,
+      holidays,
+    );
+    const off = rows.map((r) => (r.key === 1 ? editRow(r, { include: false }) : r));
+    const net = netRows(off, t0, holidays);
+    expect(net.has(1)).toBe(false);
+    expect(net.get(2)?.remaining).toBe(0);
+    // 外した新規も、決済されたもう 1 本も入らない = 入れる行が無い
+    expect(importPlan(off, t0, holidays, S0, true)).toEqual({
+      ok: false,
+      reasons: ['残りのある新規の約定がありません'],
+    });
+    // 返済を外すと 2 本とも残る（外した 1 本目を除いて 1 本）
+    const offClose = rows.map((r) => (r.key === 3 ? editRow(r, { include: false }) : r));
+    expect(planOk(offClose).legs.map((l) => l.leg.entry)).toEqual([1500, 1600]);
+    // 外した行は隠さない
+    const v = rowView(off[0] as ImportRow, t0, holidays);
+    expect(hiddenRow(off[0] as ImportRow, v, undefined)).toBe(false);
+  });
+
+  it('区分が読めない行は印「読めない」とエラー・返済の行は単価のエラーを出さない', () => {
+    const rows = initialRows(
+      execs(ex({ trade: null }), ex({ trade: 'close', side: 'buy', price: null })),
+      t0,
+      holidays,
+    );
+    expect(rows[0]?.unreadable).toContain('trade');
+    expect(rowView(rows[0] as ImportRow, t0, holidays).errors).toEqual([
+      { field: 'trade', reason: '区分（新規 / 返済）が空' },
+    ]);
+    expect(rowView(rows[1] as ImportRow, t0, holidays).errors).toEqual([]);
+    const p = importPlan(rows, t0, holidays, S0, true);
+    expect(p.ok).toBe(false);
+    if (!p.ok) expect(p.reasons).toEqual(['1 行目: 区分（新規 / 返済）が空']);
+  });
+
+  it('約定日の判定は日の 0:00（同じ日の板より後の時刻は入れられる・翌日は入れられない）', () => {
+    // t0 = 2026-10-13 21:31 JST
+    const today = initialRows(
+      execs(ex({ opened_on: '2026-10-13', opened_time: '23:50' })),
+      t0,
+      holidays,
+    );
+    expect(planOk(today).legs[0]?.leg.openedAt).toBe(jstAt(2026, 10, 13, 23, 50));
+    const next = initialRows(
+      execs(ex({ opened_on: '2026-10-14', opened_time: '00:10' })),
+      t0,
+      holidays,
+    );
+    expect(rowView(next[0] as ImportRow, t0, holidays).errors.map((e) => e.reason)).toEqual([
+      '約定日が今の板より後',
+    ]);
+  });
+
+  it('SQ 済み・対象外の約定は突き合わせに入らず、既定で隠す', () => {
+    const rows = initialRows(
+      execs(ex({ expiry_year: 2026, expiry_month: 9 }), ex({ product: 'unknown' })),
+      t0,
+      holidays,
+    );
+    const net = netRows(rows, t0, holidays);
+    expect(net.size).toBe(0);
+    const views = rows.map((r) => rowView(r, t0, holidays));
+    expect(views.map((v) => v.excluded)).toEqual(['sq_done', 'unknown']);
+    expect(rows.map((r, i) => hiddenRow(r, views[i] as never, undefined))).toEqual([true, true]);
+  });
+
+  it('先物の約定も突き合わせる（商品・限月が同じなら）', () => {
+    const fut = (p: Partial<ReadRow>) =>
+      ex({ product: 'fut_large', type: null, strike: null, price: 38000, ...p });
+    const rows = initialRows(
+      execs(
+        fut({ side: 'buy', qty: 2 }),
+        fut({ trade: 'close', side: 'sell', qty: 1, opened_time: '14:00' }),
+      ),
+      t0,
+      holidays,
+    );
+    const p = planOk(rows);
+    expect(p.legs).toHaveLength(1);
+    expect(p.legs[0]?.leg).toMatchObject({ kind: 'future', qty: 1, side: 'buy' });
+  });
+
+  it('建玉の一覧（positions）の行は今までどおり（区分なし・時刻があれば分まで）', () => {
+    const rows = initialRows(result(row({ trade: 'close', opened_time: '10:15' })), t0, holidays);
+    expect(rows[0]).toMatchObject({ source: 'positions', trade: null, openedTime: '10:15' });
+    expect(rowView(rows[0] as ImportRow, t0, holidays).errors).toEqual([]);
+    expect(netRows(rows, t0, holidays).size).toBe(0);
+    expect(
+      hiddenRow(rows[0] as ImportRow, rowView(rows[0] as ImportRow, t0, holidays), undefined),
+    ).toBe(false);
+    expect(planOk(rows).legs[0]?.leg.openedAt).toBe(jstAt(2026, 10, 1, 10, 15));
+  });
+
+  it('CSV の入口は板が無いときだけ押せない・注意の文（送らない・保存しない・先入れ先出し）', () => {
+    expect(csvEntryBlocked(true)).toBeNull();
+    expect(csvEntryBlocked(false)).not.toBeNull();
+    const all = CSV_NOTICE.join('\n');
+    for (const w of ['送りません', '保存もしません', '先入れ先出し']) expect(all).toContain(w);
+  });
+});
+
+describe('#403 レビュー対応', () => {
+  it('B2: 足が保存の上限（200 本）を超えたら入れない（200 本は入る）', () => {
+    const many = (n: number) =>
+      initialRows(execs(...Array.from({ length: n }, () => ex({ qty: 1 }))), t0, holidays);
+    expect(planOk(many(200)).legs).toHaveLength(200);
+    expect(importPlan(many(201), t0, holidays, S0, true)).toEqual({
+      ok: false,
+      reasons: [legsOverText(201)],
+    });
+    expect(legsOverText(201)).toContain('200 本');
+  });
+  it('N2: 相手なしの返済は隠さない（印を見せる）', () => {
+    const rows = initialRows(
+      execs(
+        ex({ trade: 'close', side: 'buy', qty: 1 }),
+        ex({ trade: 'close', side: 'buy', qty: 1, strike: 63000 }),
+      ),
+      t0,
+      holidays,
+    );
+    const open1 = initialRows(
+      execs(ex({ qty: 1, opened_time: '09:00' })),
+      t0,
+      holidays,
+    )[0] as ImportRow;
+    const withOpen = [{ ...open1, key: 3 }, ...rows];
+    const net = netRows(withOpen, t0, holidays);
+    // 1 本目の返済は新規 3 と突き合う（隠す）・2 本目は相手なし（出す）
+    const view = (r: ImportRow) => rowView(r, t0, holidays);
+    const r1 = rows[0] as ImportRow;
+    const r2 = rows[1] as ImportRow;
+    expect(net.get(1)?.unmatched).toBe(0);
+    expect(net.get(2)?.unmatched).toBe(1);
+    expect(hiddenRow(r1, view(r1), net.get(1))).toBe(true);
+    expect(hiddenRow(r2, view(r2), net.get(2))).toBe(false);
+  });
+});
+
+describe('#403 再レビュー対応 R5（突き合わせの順）', () => {
+  it('時刻の無い返済は、同じ日の前の行（新規 10:00）の後に来る（相手なしにならない）', () => {
+    const rows = initialRows(
+      execs(
+        ex({ qty: 1, opened_on: '2026-10-05', opened_time: '10:00' }),
+        ex({ trade: 'close', side: 'buy', qty: 1, opened_on: '2026-10-05', opened_time: null }),
+      ),
+      t0,
+      holidays,
+    );
+    const net = netRows(rows, t0, holidays);
+    expect(net.get(2)?.unmatched).toBe(0);
+    expect(net.get(1)?.remaining).toBe(0);
+  });
+  it('同じ日の最初の行が時刻なしなら 0:00（後ろの時刻ありの新規は相手にしない）', () => {
+    const rows = initialRows(
+      execs(
+        ex({ trade: 'close', side: 'buy', qty: 1, opened_on: '2026-10-05', opened_time: null }),
+        ex({ qty: 1, opened_on: '2026-10-05', opened_time: '10:00' }),
+      ),
+      t0,
+      holidays,
+    );
+    expect(netRows(rows, t0, holidays).get(1)?.unmatched).toBe(1);
   });
 });

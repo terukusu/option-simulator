@@ -1,5 +1,6 @@
-"""建玉の一覧の画像から保有ポジションを読み取る（POST /api/ai/read_positions。#318 =
-docs/adr-0009-ai-image-read-positions.md）。純関数（要求の検査・画像の寸法・送る引数・予約額・結果の検査）。
+"""建玉の一覧・約定明細の画像から保有ポジションを読み取る（POST /api/ai/read_positions。#318 =
+docs/adr-0009-ai-image-read-positions.md。約定明細は #403）。純関数（要求の検査・画像の寸法・送る引数・予約額・
+結果の検査）。
 中継の流れは relay.AiRelay.read_positions。
 
 - 要求: {"schema_version": 1, "image": {"media_type": "image/png" | "image/jpeg", "data": <base64>}} だけ
@@ -11,6 +12,8 @@ docs/adr-0009-ai-image-read-positions.md）。純関数（要求の検査・画�
 - 結果: report_positions の入力を RESULT の形で検査する。知らないキー・自由な文字列（列挙に無い文字列・日付の形でない
   文字列）・型の不正・行の上限超え → 結果全体を Bad（中継は 502 bad_result）。欄の値の範囲外（枚数 0・暦に無い日付など）
   → その欄だけ null。返す行は全欄そろえる（読めない欄は null）
+- kind: positions = 建玉の一覧（trade は null にそろえる）、executions = 約定明細（1 行 = 1 約定。trade = 新規 open /
+  返済 close。#403）、not_positions = どちらでもない（rows は空）
 """
 
 import math
@@ -25,15 +28,18 @@ from .shape import Bad
 SCHEMA_VERSION = 1
 TOOL_NAME = "report_positions"
 MEDIA_TYPES = images.MEDIA_TYPES
-KINDS = ("positions", "not_positions")
+KINDS = ("positions", "executions", "not_positions")
 PRODUCTS = ("op_large", "fut_large", "fut_mini", "fut_micro", "unknown")
-ROW_KEYS = ("product", "expiry_year", "expiry_month", "type", "strike", "side", "qty", "price", "opened_on")
+ROW_KEYS = ("product", "expiry_year", "expiry_month", "type", "strike", "side", "qty", "price", "opened_on",
+            "trade", "opened_time")
+TRADES = ("open", "close")
 MAX_ROWS = allowlist.MAX_LEGS  # 20（足の上限と同じ）
 MAX_QTY = allowlist.MAX_QTY
 MAX_PRICE = allowlist.MAX_PRICE
 YEAR_MIN, YEAR_MAX = 2000, 2100
 
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME_RE = re.compile(r"[0-9]{2}:[0-9]{2}")
 
 
 @dataclass(frozen=True)
@@ -76,12 +82,15 @@ def parse_read_request(raw: bytes) -> ReadRequest:
 
 # 読み取りの指示（サーバーの定数。ブラウザからは受けない）。会話の SYSTEM_PROMPT・スキルとは別（#338 の会話の予約額に
 # 触れない）
-READ_SYSTEM = f"""あなたは証券会社の画面のスクリーンショットから、日経225 の先物・オプションの建玉（保有している玉）を\
-読み取る係です。答えは必ずツール {TOOL_NAME} を 1 回だけ呼んで返します。文章では答えません。
+READ_SYSTEM = f"""あなたは証券会社の画面のスクリーンショットから、日経225 の先物・オプションの建玉（保有している玉）や\
+約定を読み取る係です。答えは必ずツール {TOOL_NAME} を 1 回だけ呼んで返します。文章では答えません。
 
 # 読み取る画面
-- 建玉の一覧（建玉照会・ポジション一覧など）。1 行 = 1 つの建玉（同じ銘柄が複数行あっても、まとめずに行のまま返す）
-- 建玉の一覧でない画像（損益のグラフ・注文の画面・関係のない画像）なら kind を not_positions にし、rows を空にする
+- 建玉の一覧（建玉照会・ポジション一覧など）なら kind を positions にする。1 行 = 1 つの建玉（同じ銘柄が複数行あって\
+も、まとめずに行のまま返す）
+- 約定明細（約定照会・約定履歴・取引履歴など）なら kind を executions にする。1 行 = 1 つの約定（同じ注文の分割の約定・\
+同じ銘柄の約定が複数行あっても、まとめずに行のまま返す。新規も返済も返す）
+- どちらでもない画像（損益のグラフ・注文の画面・関係のない画像）なら kind を not_positions にし、rows を空にする
 
 # 各欄（読めない・画面に無い欄は null。推測で埋めない）
 - product: 日経225オプション（ラージ）= op_large、日経225先物（ラージ）= fut_large、日経225mini = fut_mini、\
@@ -92,9 +101,12 @@ READ_SYSTEM = f"""あなたは証券会社の画面のスクリーンショッ�
 - type: コール = C、プット = P（オプションだけ。先物は null）
 - strike: 行使価格（円。オプションだけ。先物は null）
 - side: 売建・売 = sell、買建・買 = buy
-- qty: 建玉の数量（枚。残りの数量があればそれ）
-- price: 建単価（建値。円）
+- qty: 建玉の数量（枚。残りの数量があればそれ）。約定明細では約定の数量
+- price: 建単価（建値。円）。約定明細では約定の単価
 - opened_on: 建てた日（建日・約定日。YYYY-MM-DD）。年が無ければ null
+- opened_time: 建てた時刻・約定の時刻（HH:MM、24 時間）。画面に無ければ null
+- trade: 約定明細だけ。新規（新規売・新規買・売建・買建）= open、返済（返済売・返済買・決済・転売・買戻・売埋・買埋）= \
+close。分からなければ null。建玉の一覧では null
 
 # 守ること
 - 氏名・口座番号・残高・メールアドレスなど、上の欄に無いものは返さない（欄が無い）
@@ -106,12 +118,12 @@ _NULL_INT = {"type": ["integer", "null"]}
 _NULL_NUM = {"type": ["number", "null"]}
 TOOL_DEFINITION = {
     "name": TOOL_NAME,
-    "description": "建玉の一覧の画像から読み取った建玉を報告する（1 回だけ呼ぶ）。読めない欄は null。",
+    "description": "建玉の一覧・約定明細の画像から読み取った行を報告する（1 回だけ呼ぶ）。読めない欄は null。",
     "input_schema": {
         "type": "object",
         "properties": {
             "kind": {"type": "string", "enum": list(KINDS),
-                     "description": "positions = 建玉の一覧、not_positions = 建玉の一覧でない画像"},
+                     "description": "positions = 建玉の一覧、executions = 約定明細、not_positions = どちらでもない"},
             "rows": {
                 "type": "array",
                 "maxItems": MAX_ROWS,
@@ -127,6 +139,9 @@ TOOL_DEFINITION = {
                         "qty": {**_NULL_INT, "description": "数量（枚）"},
                         "price": {**_NULL_NUM, "description": "建単価（円）"},
                         "opened_on": {"type": ["string", "null"], "description": "建てた日 YYYY-MM-DD"},
+                        "trade": {"type": ["string", "null"], "enum": ["open", "close", None],
+                                  "description": "約定明細の新規 = open / 返済 = close。建玉の一覧は null"},
+                        "opened_time": {"type": ["string", "null"], "description": "建てた時刻・約定の時刻 HH:MM"},
                     },
                     "required": list(ROW_KEYS),
                     "additionalProperties": False,
@@ -214,6 +229,15 @@ def _date(v, path: str):
     return v if YEAR_MIN <= d.year <= YEAR_MAX else None
 
 
+def _time(v, path: str):
+    """時刻の欄: null はそのまま、HH:MM の形でない → Bad、時 24 以上・分 60 以上 → None"""
+    if v is None:
+        return None
+    if not isinstance(v, str) or not _TIME_RE.fullmatch(v):
+        raise Bad(path, "format")
+    return v if int(v[:2]) < 24 and int(v[3:]) < 60 else None
+
+
 def check_row(row, path: str) -> dict:
     if not isinstance(row, dict):
         raise Bad(path, "type")
@@ -231,6 +255,8 @@ def check_row(row, path: str) -> dict:
         "qty": _num(row.get("qty"), f"{path}.qty", 1, MAX_QTY, integer=True),
         "price": _num(row.get("price"), f"{path}.price", 0, MAX_PRICE),
         "opened_on": _date(row.get("opened_on"), f"{path}.opened_on"),
+        "trade": _enum(row.get("trade"), f"{path}.trade", TRADES),
+        "opened_time": _time(row.get("opened_time"), f"{path}.opened_time"),
     }
 
 
@@ -253,4 +279,8 @@ def check_result(tool_input) -> dict:
     if len(rows) > MAX_ROWS:
         raise Bad(f"{path}.rows", "size")
     checked = [check_row(r, f"{path}.rows[{i}]") for i, r in enumerate(rows)]
-    return {"kind": kind, "rows": checked if kind == "positions" else []}
+    if kind == "not_positions":
+        return {"kind": kind, "rows": []}
+    if kind == "positions":  # 建玉の一覧に新規 / 返済は無い
+        checked = [{**r, "trade": None} for r in checked]
+    return {"kind": kind, "rows": checked}
