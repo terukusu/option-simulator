@@ -258,11 +258,13 @@
 //   --import                               #318 画像から建玉を読み取るの項目だけ（--flows にも入る）: 360×780・768×1024・
 //                                          1280×800（と 360 のライト）で ⋯ → 保有ポジション… → [画像から建玉を読み取る…] →
 //                                          合成の画像（ページの canvas で描いた架空の画面の JPEG + 架空の EXIF。ファイルは置かない）
-//                                          を選ぶ → プレビューが canvas・送る寸法 900×2000・選んだだけでは送らない・注意が [読み取る]
-//                                          の直上に見える → [読み取る]（dev の /fixtures/ai/read_positions: 5 行・読めない欄 1 つ）→
+//                                          を 2 枚選ぶ → すぐ 1 枚ずつ送る（#406。[読み取る] は無い・注意 1 行が [画像を選ぶ] の直上）
+//                                          → 画像の一覧（canvas・900×2000）・確認表 10 行（画像 n・前の画像と同じ）→ [画像を足す]
+//                                          の 3 枚目が 502 で [読み直す]・ほかの行は残る → 2・3 枚目を [外す] →
 //                                          送った本文が画像 1 枚・500,000 B 以下・EXIF の印なし → 確認表の縦・横 0px（表は枠の中で
 //                                          横に送る）→ 建てた日を埋めて [新しいタブに入れる]（保有の印・5 本）→ 端末の保存に画像なし →
-//                                          [元に戻す]。AI が無効なら [読み取る] が押せない・戻る 1 回で閉じる。--shots で import-*.png。
+//                                          [元に戻す] → 入れ先「タブ X に足す」で足が 5 本増える → [元に戻す]。AI が無効なら
+//                                          [画像を選ぶ] が押せない・戻る 1 回で閉じる。--shots で import-*.png。
 //                                          #403 約定明細の CSV: [約定明細の CSV から建玉を作る…] → 合成の CSV → 確認表（決済済みは
 //                                          隠れる・残りの印）の縦・横 0px → [新しいタブに入れる]（残りの 2 本・約定日時の分）・POST なし。
 //                                          360 で単価の欠けた CSV の列の対応の段
@@ -6945,7 +6947,7 @@ async function manualLook() {
 
 // ---- #318 画像から建玉を読み取る（--import と --flows）
 // 保有ポジション…（⋯）→ [画像から建玉を読み取る…] → 合成の画像（ページの canvas で描いた架空の画面の JPEG に、架空の
-// EXIF の段を足したもの。ファイルはリポジトリに置かない）を選ぶ → プレビュー・送る前の注意 → [読み取る]（dev の合成の
+// EXIF の段を足したもの。ファイルはリポジトリに置かない）を選ぶ → すぐ送る（#406。注意は 1 行）（dev の合成の
 // 結果 /fixtures/ai/read_positions: 5 行・読めない欄 1 つ）→ 確認表 → 建てた日を埋めて [新しいタブに入れる]
 
 const IMPORT_DLG = 'dialog.sheet.import[open]';
@@ -6991,11 +6993,11 @@ async function importOpen(page) {
     .catch(() => false);
 }
 
-/** 送る前の注意が [読み取る] の直上にあり、ダイアログの見える範囲（.sheet-body の中・窓の中）に全部見えている */
+/** 送る前の注意（1 行）が [画像を選ぶ] の直上にあり、ダイアログの見える範囲（.sheet-body の中・窓の中）に全部見えている（#406） */
 const importNoticeVisible = (page) =>
   page.evaluate((dlg) => {
     const n = document.querySelector(`${dlg} .imp-notice`);
-    const b = document.querySelector(`${dlg} button[data-act="read"]`);
+    const b = document.querySelector(`${dlg} input[data-act="pick-image"]`)?.closest('label');
     const body = document.querySelector(`${dlg} .sheet-body`);
     if (!n || !b || !body) return '注意・ボタンが無い';
     const r = n.getBoundingClientRect();
@@ -7005,9 +7007,9 @@ const importNoticeVisible = (page) =>
     if (r.top < vb.top - 0.5 || r.bottom > vb.bottom + 0.5)
       out.push('注意が .sheet-body の見える範囲の外');
     if (r.top < 0 || r.bottom > innerHeight) out.push('注意が窓の外');
-    if (rb.top < r.bottom - 0.5) out.push('[読み取る] が注意より上');
+    if (rb.top < r.bottom - 0.5) out.push('[画像を選ぶ] が注意より上');
     if (rb.top - r.bottom > 80)
-      out.push(`注意と [読み取る] の間 ${Math.round(rb.top - r.bottom)}px`);
+      out.push(`注意と [画像を選ぶ] の間 ${Math.round(rb.top - r.bottom)}px`);
     return out.join('・');
   }, IMPORT_DLG);
 
@@ -7077,70 +7079,123 @@ async function importFlows(vp, theme = 'dark') {
     await ctx.close();
     return;
   }
-  // (1) 画像を選ぶ前: [読み取る] は押せない（理由 = 画像を選んでください）・注意は常に見える
+  // (1) 画像を選ぶ前: [読み取る] は無い・[画像を選ぶ] は複数枚・注意は 1 行（Anthropic・保存しません・切り取って。費用の文言なし）
   await page
     .waitForFunction(
-      (dlg) =>
-        document
-          .querySelector(`${dlg} button[data-act="read"]`)
-          ?.getAttribute('title')
-          ?.includes('画像を選んで'),
+      (dlg) => document.querySelector(`${dlg} input[data-act="pick-image"]`)?.disabled === false,
       IMPORT_DLG,
       { timeout: 5000 },
     )
     .catch(() => {});
-  const before = await page.getAttribute(`${IMPORT_DLG} button[data-act="read"]`, 'title');
   const noticeText = await page.textContent(`${IMPORT_DLG} .imp-notice`);
   check(
-    `${tag}: 選ぶ前は [読み取る] が押せない（理由）、注意の文に Anthropic・保存しません・切り取って`,
-    (await page.isDisabled(`${IMPORT_DLG} button[data-act="read"]`)) &&
-      (before ?? '').includes('画像を選んで') &&
-      ['Anthropic', '保存しません', '切り取って'].every((w) => (noticeText ?? '').includes(w)),
-    before ?? '',
+    `${tag}: 選ぶ前: [読み取る] が無い・[画像を選ぶ] は複数枚・注意 1 行に Anthropic・保存しません・切り取って（費用の文言なし）`,
+    (await page.locator(`${IMPORT_DLG} button[data-act="read"]`).count()) === 0 &&
+      (await page.getAttribute(`${IMPORT_DLG} input[data-act="pick-image"]`, 'multiple')) !==
+        null &&
+      ['Anthropic', '保存しません', '切り取って'].every((w) => (noticeText ?? '').includes(w)) &&
+      !/費用|\$/.test(noticeText ?? ''),
+    noticeText ?? '',
   );
-  // (2) 合成の画像を選ぶ → プレビュー（canvas）・送る寸法 900×2000・注意が [読み取る] の直上に見える。まだ送らない
+  const vis0 = await importNoticeVisible(page);
+  check(`${tag}: 選ぶ前 注意が [画像を選ぶ] の直上に見える`, vis0 === '', vis0);
+  // (2) 合成の画像 2 枚を 1 回で選ぶ → すぐ送る（1 枚ずつ順に 2 本）→ 画像の一覧（canvas・送る画像 900×2000）・確認表 10 行
   const img = await importImageBytes(page);
-  await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
-    name: 'synthetic.jpg',
-    mimeType: 'image/jpeg',
-    buffer: img,
-  });
-  await page.waitForSelector(`${IMPORT_DLG} .imp-canvas`, { timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(200);
-  await settleMotion(page);
-  const meta = (await page.textContent(`${IMPORT_DLG} .imp-meta`).catch(() => '')) ?? '';
-  const imgTags = await page.locator(`${IMPORT_DLG} img`).count();
-  check(
-    `${tag}: 選ぶとプレビューは canvas（img なし）・送る画像 900×2000、選んだだけでは送らない`,
-    meta.includes('900×2000') && imgTags === 0 && sent.length === 0,
-    meta,
-  );
-  const vis1 = await importNoticeVisible(page);
-  const cut1 = await importCuts(page);
-  await shot(page, '1-pick');
-  const ok1 = await report(
-    page,
-    `next ${theme} 画像から建玉を読み取る（選んだ後）`,
-    vp.width,
-    vp.height,
-    `import-${vp.width}x${vp.height}-${theme}-pick`,
-    false,
-  );
-  check(
-    `${tag}: 選んだ後 縦・横 0px・注意が [読み取る] の直上に見える・切れない`,
-    ok1 && vis1 === '' && cut1.length === 0,
-    [vis1, ...cut1].filter(Boolean).join('・'),
-  );
-  // (3) [読み取る] → 読み取り中（[中止]）→ 確認表 5 行・読めない欄 1 つ・[新しいタブに入れる] は押せない（理由）
-  await page.click(`${IMPORT_DLG} button[data-act="read"]`);
+  await page.setInputFiles(`${IMPORT_DLG} input[data-act="pick-image"]`, [
+    { name: 'synthetic-1.jpg', mimeType: 'image/jpeg', buffer: img },
+    { name: 'synthetic-2.jpg', mimeType: 'image/jpeg', buffer: img },
+  ]);
   const busy = await page
-    .waitForSelector(`${IMPORT_DLG} button[data-act="abort"]`, { timeout: 2000 })
+    .waitForSelector(`${IMPORT_DLG} button[data-act="abort"]`, { timeout: 4000 })
     .then(() => true)
     .catch(() => false);
   await page
-    .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 8000 })
+    .waitForFunction(
+      (dlg) =>
+        document.querySelectorAll(`${dlg} .imp-table tbody tr`).length >= 10 &&
+        document.querySelectorAll(`${dlg} .imp-image[data-state="done"]`).length === 2,
+      IMPORT_DLG,
+      { timeout: 12000 },
+    )
     .catch(() => {});
   await page.waitForTimeout(150);
+  await settleMotion(page);
+  const meta = (await page.textContent(`${IMPORT_DLG} .imp-meta`).catch(() => '')) ?? '';
+  const imgTags = await page.locator(`${IMPORT_DLG} img`).count();
+  const thumbs = await page.locator(`${IMPORT_DLG} .imp-images canvas.imp-canvas`).count();
+  const multi = await page.evaluate(
+    (dlg) => ({
+      rows: document.querySelectorAll(`${dlg} .imp-table tbody tr`).length,
+      chips: [...document.querySelectorAll(`${dlg} .imp-no .tag`)].map((t) => t.textContent),
+    }),
+    IMPORT_DLG,
+  );
+  check(
+    `${tag}: 2 枚を選ぶとすぐ送る（要求 2 本・各 1 枚）・プレビューは canvas 2 つ（img なし）・送る画像 900×2000・確認表 10 行（画像 1 / 画像 2・前の画像と同じ 5）`,
+    busy &&
+      sent.length === 2 &&
+      thumbs === 2 &&
+      imgTags === 0 &&
+      meta.includes('900×2000') &&
+      multi.rows === 10 &&
+      multi.chips.filter((c) => c === '画像 1').length === 5 &&
+      multi.chips.filter((c) => c === '画像 2').length === 5 &&
+      multi.chips.filter((c) => c === '前の画像と同じ').length === 5,
+    `要求 ${sent.length}・canvas ${thumbs}・${meta}・行 ${multi.rows}・印 ${[...new Set(multi.chips)].join(' ')}`,
+  );
+  const cut1 = await importCuts(page);
+  await shot(page, '1-images');
+  const ok1 = await report(
+    page,
+    `next ${theme} 画像から建玉を読み取る（画像 2 枚）`,
+    vp.width,
+    vp.height,
+    `import-${vp.width}x${vp.height}-${theme}-images`,
+    false,
+  );
+  check(`${tag}: 画像 2 枚の後 縦・横 0px・切れない`, ok1 && cut1.length === 0, cut1.join('・'));
+  // (2b) [画像を足す] で 3 枚目（中継が 502 を返す）→ その画像だけ失敗・[読み直す]・ほかの行は残る → [外す]
+  await page.route('**/fixtures/ai/read_positions', (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: 'application/json; charset=utf-8',
+      body: '{"error":"bad_result"}',
+    }),
+  );
+  await page.setInputFiles(`${IMPORT_DLG} input[data-act="add-image"]`, {
+    name: 'synthetic-3.jpg',
+    mimeType: 'image/jpeg',
+    buffer: img,
+  });
+  await page
+    .waitForSelector(`${IMPORT_DLG} .imp-image[data-image="3"][data-state="failed"]`, {
+      timeout: 8000,
+    })
+    .catch(() => {});
+  const retry = await page
+    .locator(`${IMPORT_DLG} .imp-image[data-image="3"] button[data-act="retry"]`)
+    .count();
+  const rows3 = await page.locator(`${IMPORT_DLG} .imp-table tbody tr`).count();
+  check(
+    `${tag}: [画像を足す] の 3 枚目が失敗 → その画像に [読み直す]・ほかの画像の行 10 は残る`,
+    sent.length === 3 && retry === 1 && rows3 === 10,
+    `要求 ${sent.length}・読み直す ${retry}・行 ${rows3}`,
+  );
+  await page.unroute('**/fixtures/ai/read_positions');
+  await page.click(`${IMPORT_DLG} .imp-image[data-image="3"] button[data-act="remove-image"]`);
+  // 2 枚目を外す → 1 枚目の 5 行だけ（印「画像 n」「前の画像と同じ」は消える）
+  await page.click(`${IMPORT_DLG} .imp-image[data-image="2"] button[data-act="remove-image"]`);
+  await page.waitForTimeout(150);
+  const table = await page.evaluate(
+    (dlg) => ({
+      rows: document.querySelectorAll(`${dlg} .imp-table tbody tr`).length,
+      images: document.querySelectorAll(`${dlg} .imp-image`).length,
+      unread: document.querySelectorAll(`${dlg} .imp-in[data-unread]`).length,
+      chips: [...document.querySelectorAll(`${dlg} .imp-no .tag`)].map((t) => t.textContent),
+      why: [...document.querySelectorAll(`${dlg} .imp-why li`)].map((t) => t.textContent),
+    }),
+    IMPORT_DLG,
+  );
   // 送った本文: 画像 1 枚（JPEG / PNG）・生 ≤ 500,000 B・EXIF の印と架空の端末名が無い
   let body = null;
   try {
@@ -7152,8 +7207,7 @@ async function importFlows(vp, theme = 'dark') {
   const keys = body ? Object.keys(body).sort().join(',') : '';
   check(
     `${tag}: 送った本文は画像 1 枚だけ・500,000 B 以下・EXIF の印と架空の端末名が無い`,
-    sent.length === 1 &&
-      keys === 'image,schema_version' &&
+    keys === 'image,schema_version' &&
       Object.keys(body.image).sort().join(',') === 'data,media_type' &&
       ['image/png', 'image/jpeg'].includes(body.image.media_type) &&
       raw.length > 0 &&
@@ -7163,24 +7217,16 @@ async function importFlows(vp, theme = 'dark') {
       img.indexOf(Buffer.from(IMPORT_EXIF_SECRET)) >= 0,
     `${body?.image?.media_type ?? '-'} ${raw.length} B`,
   );
-  const table = await page.evaluate(
-    (dlg) => ({
-      rows: document.querySelectorAll(`${dlg} .imp-table tbody tr`).length,
-      unread: document.querySelectorAll(`${dlg} .imp-in[data-unread]`).length,
-      chips: [...document.querySelectorAll(`${dlg} .imp-no .tag`)].map((t) => t.textContent),
-      why: [...document.querySelectorAll(`${dlg} .imp-why li`)].map((t) => t.textContent),
-    }),
-    IMPORT_DLG,
-  );
   check(
-    `${tag}: 確認表 5 行・読めない欄 1 つ・印（読めない・年を補った・IV 仮）・押せない理由「3 行目: 建てた日が空」`,
-    busy &&
+    `${tag}: 外した後 画像 1 枚・確認表 5 行・読めない欄 1 つ・印（読めない・年を補った・IV 仮、画像 n なし）・押せない理由「3 行目: 建てた日が空」`,
+    table.images === 1 &&
       table.rows === 5 &&
       table.unread === 1 &&
       ['読めない', '年を補った', 'IV 仮'].every((c) => table.chips.includes(c)) &&
+      !table.chips.some((c) => c?.startsWith('画像 ') || c === '前の画像と同じ') &&
       table.why.some((t) => t.startsWith('3 行目') && t.includes('建てた日が空')) &&
       (await page.isDisabled(`${IMPORT_DLG} button[data-act="apply"]`)),
-    `行 ${table.rows}・読めない ${table.unread}・印 ${table.chips.join(' ')}・理由 ${table.why.join(' / ')}`,
+    `画像 ${table.images}・行 ${table.rows}・読めない ${table.unread}・印 ${table.chips.join(' ')}・理由 ${table.why.join(' / ')}`,
   );
   const cut2 = await importCuts(page);
   await settleMotion(page);
@@ -7256,6 +7302,208 @@ async function importFlows(vp, theme = 'dark') {
     undone.tabs === tabsBefore.tabs,
     `タブ ${undone.tabs}`,
   );
+  // (7) #406 入れ先「タブ X に足す」: もう一度開いて 1 枚 → 入れ先を作業中のタブに → タブの数は同じ・足が 5 本増える → [元に戻す]
+  const legsOf = async () => {
+    const w = await page.evaluate(
+      (k) => JSON.parse(localStorage.getItem(k) ?? 'null'),
+      WORKSPACE_KEY,
+    );
+    return w?.tabs?.[w.active]?.position?.legs?.length ?? -1;
+  };
+  await page.waitForTimeout(800);
+  const legs0 = await legsOf();
+  const reopened = await importOpen(page);
+  if (reopened) {
+    await page
+      .waitForFunction(
+        (dlg) => document.querySelector(`${dlg} input[data-act="pick-image"]`)?.disabled === false,
+        IMPORT_DLG,
+        { timeout: 5000 },
+      )
+      .catch(() => {});
+    await page.setInputFiles(`${IMPORT_DLG} input[data-act="pick-image"]`, {
+      name: 'synthetic.jpg',
+      mimeType: 'image/jpeg',
+      buffer: img,
+    });
+    await page
+      .waitForFunction(
+        (dlg) => document.querySelectorAll(`${dlg} .imp-table tbody tr`).length === 5,
+        IMPORT_DLG,
+        { timeout: 8000 },
+      )
+      .catch(() => {});
+    await page.click(`${IMPORT_DLG} .imp-target .seg button:nth-child(2)`).catch(() => {});
+    await page.fill(`${IMPORT_DLG} input[aria-label="3 行目の建てた日"]`, '2026-10-05');
+    await page.waitForTimeout(100);
+    const label = ((await page.textContent(`${IMPORT_DLG} button[data-act="apply"]`)) ?? '').trim();
+    const tabs1 = (await shapeSaved(page)).tabs;
+    await page.click(`${IMPORT_DLG} button[data-act="apply"]`).catch(() => {});
+    await page.waitForTimeout(800);
+    const tabs2 = (await shapeSaved(page)).tabs;
+    const legs1 = await legsOf();
+    const toastAdd = page.locator('.toast:not(.note)', { hasText: 'に足した' });
+    const nAdd = await toastAdd.count();
+    check(
+      `${tag}: 入れ先「タブ X に足す」→ タブの数は同じ・足が 5 本増える・トースト「…に足した」`,
+      /^タブ .+ に足す$/.test(label) && tabs2 === tabs1 && legs1 === legs0 + 5 && nAdd >= 1,
+      `ボタン ${label}・タブ ${tabs1}→${tabs2}・足 ${legs0}→${legs1}・トースト ${nAdd}`,
+    );
+    await toastAdd
+      .last()
+      .locator('button', { hasText: '元に戻す' })
+      .click()
+      .catch(() => {});
+    // 作業の保存は debounce（500 ms）の後
+    await page.waitForTimeout(800);
+    const legs2 = await legsOf();
+    const toasts = await page.locator('.toast').allTextContents();
+    check(
+      `${tag}: 作業中のタブに足した [元に戻す] で足が戻る`,
+      legs2 === legs0,
+      `足 ${legs2}・${toasts.join(' / ')}`,
+    );
+  } else check(`${tag}: もう一度開ける`, false);
+  check(`${tag}: ページのエラー 0`, errors.length === 0, errors.join(' / '));
+  await ctx.close();
+}
+
+/** #406 AC8（レビュー N3）: 約定明細の CSV を作業中のタブに足す → タブの数は同じ・残りの 2 本が足に増える → [元に戻す] */
+async function importCsvAppendFlow(vp) {
+  const tag = `#406 ${vp.width}x${vp.height} CSV`;
+  const ctx = await newContext(vp, { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText('dark') });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(pageUrl('next'));
+  await waitReady(page, 'next');
+  const legsOf = () =>
+    page.evaluate((k) => {
+      const w = JSON.parse(localStorage.getItem(k) ?? 'null');
+      return w?.tabs?.[w.active]?.position?.legs?.length ?? -1;
+    }, WORKSPACE_KEY);
+  const tabs0 = (await shapeSaved(page)).tabs;
+  const legs0 = await legsOf();
+  await importCsvOpen(page);
+  await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
+    name: 'synthetic-trades.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(CSV_SYNTH, 'utf8'),
+  });
+  await page
+    .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 5000 })
+    .catch(() => {});
+  await page.click(`${IMPORT_DLG} .imp-target .seg button:nth-child(2)`).catch(() => {});
+  const label = ((await page.textContent(`${IMPORT_DLG} button[data-act="apply"]`)) ?? '').trim();
+  await page.click(`${IMPORT_DLG} button[data-act="apply"]`).catch(() => {});
+  await page.waitForTimeout(800);
+  const tabs1 = (await shapeSaved(page)).tabs;
+  const legs1 = await legsOf();
+  const toast = page.locator('.toast:not(.note)', { hasText: 'に足した' });
+  check(
+    `${tag}: 入れ先「このタブに足す」→ 主ボタン「タブ A に足す」・タブの数は同じ・残りの 2 本が足に増える`,
+    label === 'タブ A に足す' &&
+      tabs1 === tabs0 &&
+      legs1 === legs0 + 2 &&
+      (await toast.count()) === 1,
+    `ボタン ${label}・タブ ${tabs0}→${tabs1}・足 ${legs0}→${legs1}`,
+  );
+  await toast
+    .locator('button', { hasText: '元に戻す' })
+    .click()
+    .catch(() => {});
+  await page.waitForTimeout(800);
+  check(`${tag}: [元に戻す] で足が戻る`, (await legsOf()) === legs0);
+  check(`${tag}: ページのエラー 0`, errors.length === 0, errors.join(' / '));
+  await ctx.close();
+}
+
+/** 12 字（全角）のタブ名（タブの名前の上限）。入れ先の Seg が 360px のシートからはみ出さない（#406 レビュー B2） */
+const LONG_TAB_NAME = 'ＡＢＣＤＥＦＧＨＩＪＫＬ';
+
+/** #406 レビュー B2: 作業中のタブの名前が全角 12 字でも、画像・CSV の確認表が 360px で縦・横 0px・切れない */
+async function importLongTabFlow(vp) {
+  const tag = `#406 ${vp.width}x${vp.height} 長いタブ名`;
+  const ws = JSON.parse(twoLegs);
+  ws.tabs[0].name = LONG_TAB_NAME;
+  const ctx = await newContext(vp, {
+    [WORKSPACE_KEY]: JSON.stringify(ws),
+    [PREFS_KEY]: prefsText('dark'),
+  });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(pageUrl('next'));
+  await waitReady(page, 'next');
+  const bodyFits = () =>
+    page.evaluate((dlg) => {
+      const b = document.querySelector(`${dlg} .sheet-body`);
+      const s = document.querySelector(`${dlg} .imp-target .seg`);
+      return {
+        fit: b !== null && b.scrollWidth <= b.clientWidth + 0.5,
+        w: `${b?.scrollWidth}/${b?.clientWidth}・Seg ${Math.round(s?.getBoundingClientRect().width ?? 0)}px`,
+        title: s?.querySelector('button:nth-child(2)')?.getAttribute('title') ?? '',
+      };
+    }, IMPORT_DLG);
+  // 画像
+  await importOpen(page);
+  await page
+    .waitForFunction(
+      (dlg) => document.querySelector(`${dlg} input[data-act="pick-image"]`)?.disabled === false,
+      IMPORT_DLG,
+      { timeout: 5000 },
+    )
+    .catch(() => {});
+  await page.setInputFiles(`${IMPORT_DLG} input[data-act="pick-image"]`, {
+    name: 'synthetic.jpg',
+    mimeType: 'image/jpeg',
+    buffer: await importImageBytes(page),
+  });
+  await page
+    .waitForFunction(
+      (dlg) => document.querySelectorAll(`${dlg} .imp-table tbody tr`).length === 5,
+      IMPORT_DLG,
+      { timeout: 8000 },
+    )
+    .catch(() => {});
+  await page.click(`${IMPORT_DLG} .imp-target .seg button:nth-child(2)`).catch(() => {});
+  await settleMotion(page);
+  const f1 = await bodyFits();
+  const c1 = await importCuts(page);
+  const ok1 = await report(
+    page,
+    `next dark 画像から建玉を読み取る（全角 12 字のタブ名）`,
+    vp.width,
+    vp.height,
+    `import-${vp.width}x${vp.height}-longtab`,
+    false,
+  );
+  check(
+    `${tag}: 画像の確認表（入れ先 = このタブ）縦・横 0px・.sheet-body の横 0・切れない・Seg の title に全文`,
+    ok1 && f1.fit && c1.length === 0 && f1.title.includes(LONG_TAB_NAME),
+    `${f1.w} ${c1.join('・')}`,
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  // CSV
+  await importCsvOpen(page);
+  await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
+    name: 'synthetic-trades.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(CSV_SYNTH, 'utf8'),
+  });
+  await page
+    .waitForSelector(`${IMPORT_DLG} .imp-table tbody tr`, { timeout: 5000 })
+    .catch(() => {});
+  await page.click(`${IMPORT_DLG} .imp-target .seg button:nth-child(2)`).catch(() => {});
+  await settleMotion(page);
+  const f2 = await bodyFits();
+  const c2 = await importCuts(page);
+  check(
+    `${tag}: CSV の確認表（入れ先 = このタブ）.sheet-body の横 0・切れない`,
+    f2.fit && c2.length === 0,
+    `${f2.w} ${c2.join('・')}`,
+  );
   check(`${tag}: ページのエラー 0`, errors.length === 0, errors.join(' / '));
   await ctx.close();
 }
@@ -7284,19 +7532,12 @@ async function importDisabledFlow(vp) {
   await page.goto(pageUrl('next'));
   await waitReady(page, 'next');
   await importOpen(page);
-  await page.setInputFiles(`${IMPORT_DLG} input[type="file"]`, {
-    name: 'synthetic.jpg',
-    mimeType: 'image/jpeg',
-    buffer: await importImageBytes(page),
-  });
-  await page.waitForSelector(`${IMPORT_DLG} .imp-canvas`, { timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(200);
-  const title = await page.getAttribute(`${IMPORT_DLG} button[data-act="read"]`, 'title');
+  await page.waitForTimeout(400);
+  const title = await page.getAttribute(`${IMPORT_DLG} label.imp-file`, 'title').catch(() => null);
   const why = await page.textContent(`${IMPORT_DLG} .imp-why`).catch(() => null);
   check(
-    `${tag}: AI が無効なら [読み取る] が押せない（理由を title と本文に）`,
-    (await page.isDisabled(`${IMPORT_DLG} button[data-act="read"]`)) &&
-      (title ?? '').includes('無効') &&
+    `${tag}: AI が無効なら [画像を選ぶ] が押せない（理由を本文に）`,
+    (await page.isDisabled(`${IMPORT_DLG} input[data-act="pick-image"]`)) &&
       (why ?? '').includes('無効'),
     `${title} / ${why}`,
   );
@@ -7439,6 +7680,16 @@ async function importCsvFlow(vp, theme = 'dark') {
     t2.rows.length === 4 && t2.chips.includes('決済済み') && t2.chips.includes('返済'),
     `行 ${t2.rows.join(',')}・印 ${t2.chips.join(' ')}`,
   );
+  // #406 AC8: CSV の確認表にも入れ先（[新しいタブ | このタブに足す]）。既定は新しいタブ
+  const seg = await page.evaluate((dlg) => {
+    const b = [...document.querySelectorAll(`${dlg} .imp-target .seg button`)];
+    return b.map((x) => `${x.textContent}:${x.getAttribute('aria-pressed')}`);
+  }, IMPORT_DLG);
+  check(
+    `${tag}: #406 入れ先の Seg（新しいタブ = 既定・このタブに足す）`,
+    seg.length === 2 && seg[0] === '新しいタブ:true' && seg[1] === 'このタブに足す:false',
+    seg.join(' / '),
+  );
   const tabsBefore = await shapeSaved(page);
   await page.click(`${IMPORT_DLG} button[data-act="apply"]`).catch(() => {});
   await page.waitForTimeout(200);
@@ -7544,6 +7795,8 @@ async function importAll() {
   await importFlows({ width: 360, height: 780 }, 'light');
   await importCsvFlow({ width: 360, height: 780 }, 'light');
   await importDisabledFlow({ width: 1280, height: 800 });
+  await importCsvAppendFlow({ width: 360, height: 780 });
+  await importLongTabFlow({ width: 360, height: 780 });
   const mine = results.slice(start);
   console.log(
     `画像から建玉を読み取る・約定明細の CSV の検査（#318・#403）: ${mine.filter(Boolean).length} / ${mine.length} で pass`,
