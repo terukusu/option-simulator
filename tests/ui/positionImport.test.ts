@@ -7,8 +7,10 @@ import { type Action, initialState, MAX_TABS, reduce, type State } from '../../u
 import { newTabUndoActions } from '../../ui/view/newTab';
 import { positionModel } from '../../ui/view/position';
 import {
+  appendUndoActions,
   CSV_NOTICE,
   csvEntryBlocked,
+  dupKeys,
   editRow,
   fillYear,
   hiddenRow,
@@ -18,7 +20,10 @@ import {
   importPlan,
   initialRows,
   legsOverText,
+  MARK_TEXT,
+  mixedReason,
   netRows,
+  netWithTab,
   openedAtOf,
   openedAtOfDay,
   readBlocked,
@@ -26,6 +31,8 @@ import {
   readErrorText,
   readReload,
   rowView,
+  tabLegsOverText,
+  tabSameKeys,
 } from '../../ui/view/positionImport';
 import { TABS_FULL_TEXT } from '../../ui/view/tabs';
 import { boardsT0AndLater } from '../support/laterChain';
@@ -263,13 +270,14 @@ describe('AC3: 新しいタブ・保有の印', () => {
     expect(prev?.saved?.legs).toEqual(work.legs.map(({ id: _id, ...rest }) => rest));
     expect(p.text).toBe('建玉 2 本を新しいタブに入れた');
     // [元に戻す]: 印を付けて入れたタブはそのまま戻せる（印を外したら変えた扱い）
-    const undo = newTabUndoActions(next, p.undo);
+    if (p.undo.target !== 'new_tab') throw new Error('new_tab');
+    const undo = newTabUndoActions(next, p.undo.newTab);
     expect(Array.isArray(undo)).toBe(true);
     const back = (undo as Action[]).reduce(reduce, next);
     expect(back.tabs).toHaveLength(work.tabs.length);
     expect(back.activeTab).toBe(work.activeTab);
     const unheld = reduce(next, { type: 'setTabHeld', held: false });
-    expect(newTabUndoActions(unheld, p.undo)).toBe('edited');
+    expect(newTabUndoActions(unheld, p.undo.newTab)).toBe('edited');
   });
 
   it('オフなら印なし', () => {
@@ -350,7 +358,7 @@ describe('押せる / 押せない', () => {
 
 describe('AC11・AC8: 送る前の注意・保存しない', () => {
   it('注意の文に「Anthropic」「保存しません」「切り取って」が入る', () => {
-    const all = IMPORT_NOTICE.join('\n');
+    const all = IMPORT_NOTICE;
     for (const w of ['Anthropic', '保存しません', '切り取って']) expect(all).toContain(w);
   });
 
@@ -659,5 +667,140 @@ describe('#403 再レビュー対応 R5（突き合わせの順）', () => {
       holidays,
     );
     expect(netRows(rows, t0, holidays).get(1)?.unmatched).toBe(1);
+  });
+});
+
+describe('#406 複数枚の画像・作業中のタブに足す', () => {
+  const rowsOf = (st: State) => st.legs;
+  /** 作業中のタブに足す（actions を順に） */
+  function addCur(rows: ImportRow[], st: State, held = true) {
+    const p = importPlan(rows, t0, holidays, st, held, 'B', 'current');
+    if (!p.ok) throw new Error(`入れられない: ${p.reasons.join(' / ')}`);
+    return { p, next: p.actions.reduce(reduce, st) };
+  }
+  // 作業中のタブ（印なし）に、建てた日 10/01 の P 64000 売り 3 枚（建玉の一覧から足した）
+  const base = addCur(initialRows(result(row({ qty: 3 })), t0, holidays), S0, false).next;
+
+  it('AC5: initialRows の keyFrom・image で番号は通し、画像の番号を持つ（CSV は null）', () => {
+    const a = initialRows(result(row(), row()), t0, holidays, { image: 1 });
+    const b = initialRows(result(row()), t0, holidays, { keyFrom: 3, image: 2 });
+    expect(a.map((r) => [r.key, r.image])).toEqual([
+      [1, 1],
+      [2, 1],
+    ]);
+    expect(b.map((r) => [r.key, r.image])).toEqual([[3, 2]]);
+    expect(initialRows(result(row()), t0, holidays)[0]?.image).toBeNull();
+  });
+
+  it('AC5: 前の画像の入れる行と全部の欄が同じ行に印（同じ画像の中の同じ行には付けない）', () => {
+    const a = initialRows(result(row(), row()), t0, holidays, { image: 1 });
+    const b = initialRows(result(row(), row({ qty: 1 })), t0, holidays, { keyFrom: 3, image: 2 });
+    expect([...dupKeys([...a, ...b])]).toEqual([3]);
+    // 前の画像の同じ行を外したら印は消える
+    const off = a.map((r) => ({ ...r, include: false }));
+    expect(dupKeys([...off, ...b]).size).toBe(0);
+    expect(MARK_TEXT.dup).toBe('前の画像と同じ');
+  });
+
+  it('AC6: 建玉の一覧と約定明細が混ざったら入れない（違う方の画像の番号）', () => {
+    const a = initialRows(result(row()), t0, holidays, { image: 1 });
+    const b = initialRows(execs(ex()), t0, holidays, { keyFrom: 2, image: 2 });
+    const reason = mixedReason([...a, ...b]);
+    expect(reason).toContain('画像 2');
+    expect(importPlan([...a, ...b], t0, holidays, S0, true)).toEqual({
+      ok: false,
+      reasons: [reason],
+    });
+    expect(mixedReason(a)).toBeNull();
+  });
+
+  it('AC7: 作業中のタブに足す = replaceLegs（前 + 読んだ足・expect = 前）、印、[元に戻す] で戻る', () => {
+    const rows = initialRows(result(row({ type: 'C', strike: 70000 })), t0, holidays);
+    const { p, next } = addCur(rows, base, true);
+    expect(p.action).toMatchObject({ type: 'replaceLegs', tab: base.activeTab });
+    expect(p.actions.map((a) => a.type)).toEqual(['replaceLegs', 'setTabHeld']);
+    expect(next.tabs).toHaveLength(base.tabs.length);
+    expect(rowsOf(next)).toHaveLength(2);
+    expect(rowsOf(next)[0]).toEqual(rowsOf(base)[0]);
+    expect(next.tabs.find((t) => t.id === next.activeTab)?.held).toBe(true);
+    expect(p.text).toBe('建玉 1 本をタブ A に足した');
+    if (p.undo.target !== 'current') throw new Error('current');
+    const acts = appendUndoActions(next, p.undo.append);
+    if (typeof acts === 'string') throw new Error(acts);
+    const back = acts.reduce(reduce, next);
+    expect(rowsOf(back)).toEqual(rowsOf(base));
+    expect(back.tabs.find((t) => t.id === back.activeTab)?.held).toBeUndefined();
+    // 足を編集したら戻さない
+    const edited = reduce(next, { type: 'removeLeg', id: rowsOf(next)[1]?.id as number });
+    expect(appendUndoActions(edited, p.undo.append)).toBe('edited');
+  });
+
+  it('AC7: 作業中のタブがすでに保有なら setTabHeld を出さない', () => {
+    const heldTab = reduce(base, { type: 'setTabHeld', held: true });
+    const { p } = addCur(initialRows(result(row({ strike: 62000 })), t0, holidays), heldTab, true);
+    expect(p.actions).toHaveLength(1);
+  });
+
+  it('AC7: 約定明細の返済はタブの足を古い順に減らす（0 枚の足は外す・明細の新規と合わせて先入れ先出し）', () => {
+    // タブ: 10/01 0:00 の売り 3 枚。明細: 10/02 新規 売り 2 枚・10/05 返済 買い 4 枚 → タブの足 3 枚 + 明細の新規 1 枚
+    const rows = initialRows(
+      execs(
+        ex({ qty: 2, price: 1600, opened_on: '2026-10-02', opened_time: '13:45' }),
+        ex({ trade: 'close', side: 'buy', qty: 4, opened_on: '2026-10-05' }),
+      ),
+      t0,
+      holidays,
+    );
+    const net = netWithTab(rows, t0, holidays, base.legs);
+    expect(net.tab).toEqual([3]);
+    expect(net.rows.get(2)).toEqual({ closed: 0, remaining: 0, unmatched: 0, fromTab: 3 });
+    expect(net.rows.get(1)).toEqual({ closed: 1, remaining: 1, unmatched: 0 });
+    const { p, next } = addCur(rows, base, false);
+    expect(rowsOf(next)).toHaveLength(1);
+    expect(rowsOf(next)[0]?.leg).toMatchObject({ qty: 1, entry: 1600 });
+    expect(p.text).toBe('建玉 1 本をタブ A に足した・返済で足 1 本を減らした');
+    // 新しいタブならタブの足は減らさない（明細の新規 2 枚を減らし、残り 2 枚は相手なし）
+    expect(netRows(rows, t0, holidays).get(2)).toEqual({ closed: 0, remaining: 0, unmatched: 2 });
+  });
+
+  it('AC7: 返済の時刻より後に建てたタブの足は減らさない・一部なら枚数を減らす', () => {
+    const rows = initialRows(
+      execs(ex({ trade: 'close', side: 'buy', qty: 1, opened_on: '2026-09-30' })),
+      t0,
+      holidays,
+    );
+    expect(netWithTab(rows, t0, holidays, base.legs).tab).toEqual([0]);
+    const later = initialRows(
+      execs(ex({ trade: 'close', side: 'buy', qty: 1, opened_on: '2026-10-03' })),
+      t0,
+      holidays,
+    );
+    const { p, next } = addCur(later, base, false);
+    expect(rowsOf(next)[0]?.leg.qty).toBe(2);
+    expect(p.text).toBe('タブ A の返済で足 1 本を減らした');
+    // 建てた日時の無い足は最も古い扱い
+    const noAt = base.legs.map((l) => {
+      const { openedAt: _a, ...leg } = l.leg as typeof l.leg & { openedAt?: number };
+      return { ...l, leg } as typeof l;
+    });
+    expect(netWithTab(rows, t0, holidays, noAt).tab).toEqual([1]);
+  });
+
+  it('AC7: 建玉の一覧の行がタブの足と同じなら印「このタブにある」', () => {
+    const same = initialRows(result(row({ qty: 3 }), row({ qty: 2 })), t0, holidays);
+    expect([...tabSameKeys(same, base.legs)]).toEqual([1]);
+    expect(MARK_TEXT.inTab).toBe('このタブにある');
+  });
+
+  it('AC7: 足した後が 200 本を超えたら入れない', () => {
+    const many = initialRows(
+      result(...Array.from({ length: 200 }, (_, i) => row({ qty: 1, price: 1000 + i }))),
+      t0,
+      holidays,
+    );
+    expect(importPlan(many, t0, holidays, base, true, 'B', 'current')).toEqual({
+      ok: false,
+      reasons: [tabLegsOverText(201)],
+    });
   });
 });

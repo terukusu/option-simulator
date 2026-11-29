@@ -29,7 +29,7 @@ import {
 } from '../../data';
 import { type AtmBasis, type Holidays, monthlyExpiry, type Side } from '../../model';
 import { MAX_SAVED_LEGS } from '../persist';
-import { type Action, QTY_MAX, type State, type UiLeg } from '../state';
+import { type Action, activeHeld, QTY_MAX, type State, sameUiLeg, type UiLeg } from '../state';
 import { aiErrorText, aiNeedsReload, statusErrorText } from './aiChat';
 import { type NewTabUndo, newTabPlan } from './newTab';
 import { TABS_FULL_TEXT } from './tabs';
@@ -55,20 +55,17 @@ export const CSV_NOTICE: readonly string[] = [
 ];
 
 /**
- * 送る前の注意（[読み取る] の直前に常に見える文。毎回の確認ダイアログにはしない = docs/ui-guidelines.md P3）。
- * 送り先・扱いの規約・切り取り・保存しないこと
+ * 送る前の注意（[画像を選ぶ] / [画像を足す] の横の 1 行。選ぶとすぐ送る = #406。確認の段・ダイアログにはしない =
+ * docs/ui-guidelines.md P3。コストの注意は出さない = オーナー 2026-11-29。#406）
  */
-export const IMPORT_NOTICE: readonly string[] = [
-  '画像は Anthropic（Claude）に送って読み取ります。Anthropic での扱い（保存の期間・学習への利用）は、この simulator に設定した資格情報（API キー / サブスクリプション）の規約・設定に従います。',
-  '口座番号・氏名・残高・メールアドレスなどが写っていれば、端末で切り取ってから選んでください。',
-  'simulator は画像を保存しません（サーバーにもこの端末にも）。読み取りは [読み取る] を押したときだけです。',
-];
+export const IMPORT_NOTICE =
+  '選んだ画像はすぐ Anthropic（Claude）に送って読み取ります。口座番号・氏名などは切り取ってから選んでください。simulator は保存しません。';
 
 /** 建玉の一覧・約定明細でない画像（not_positions）の知らせ */
 export const NOT_POSITIONS_TEXT =
   '建玉の一覧・約定明細として読めませんでした。証券会社の建玉の一覧（建玉照会）か約定明細の画面を選んでください';
-/** 読み取りの途中の [中止] の後の文（サーバーは最後まで読むので費用は精算どおり） */
-export const ABORTED_TEXT = '中止しました（読み取りの費用は精算どおりかかります）';
+/** 読み取りの途中の [中止] の後の文 */
+export const ABORTED_TEXT = '中止しました';
 /** 画像が大きすぎて作り直しても上限に収まらない */
 export const TOO_LARGE_TEXT =
   '画像が大きすぎて送れません（品質を下げても 500 KB を超える）。端末で切り取ってから選んでください';
@@ -112,7 +109,19 @@ export const MARK_TEXT = {
   sqDone: 'SQ 済み',
   close: '返済',
   closed: '決済済み',
+  /** 前の画像の入れる行と全部の欄が同じ（スクロールして撮った重なりの目印。#406） */
+  dup: '前の画像と同じ',
+  /** 足し先の作業中のタブの足と同じ（建玉の一覧。#406） */
+  inTab: 'このタブにある',
 } as const;
+
+/** 行の出どころの画像の印「画像 2」（画像が 2 枚以上のとき。#406） */
+export const imageTagText = (n: number): string => `画像 ${n}`;
+/** 返済で足し先のタブの足を減らした枚数の印（#406） */
+export const fromTabText = (n: number): string => `タブの足から ${n} 枚`;
+
+/** 入れ先（#406）: 新しいタブ（既定）/ 作業中のタブに足す */
+export type ImportTarget = 'new_tab' | 'current';
 
 /** 足の本数が保存の上限（MAX_SAVED_LEGS）を超えるときの理由 */
 export const legsOverText = (n: number): string =>
@@ -134,9 +143,9 @@ export function readErrorText(code: string, remainingUsd: number | null = null):
     case 'no_result':
     case 'upstream_bad_request':
     case 'upstream_incomplete':
-      return '読み取れませんでした。建玉の一覧の画像か確かめて、もう一度押してください';
+      return '読み取れませんでした。建玉の一覧の画像か確かめて、[読み直す] を押してください';
     case 'timeout':
-      return '時間内（50 秒）に読み取れませんでした。もう一度押してください';
+      return '時間内（50 秒）に読み取れませんでした。[読み直す] を押してください';
     case 'aborted':
       return ABORTED_TEXT;
     default:
@@ -176,7 +185,7 @@ function statusBlocked(st: AiStatus): string | null {
   return null;
 }
 
-/** [読み取る] が押せない理由（押せるなら null） */
+/** 画像を選べない（送れない）理由（押せるなら null。#406 で [読み取る] は無くなり、hasImage: true・reading: false で [画像を選ぶ] の判定に使う） */
 export function readBlocked(o: {
   hasChain: boolean;
   status: AiStatusLike;
@@ -195,7 +204,7 @@ export function readBlocked(o: {
 }
 
 /**
- * [読み取る] が押せない理由（readBlocked）に [ページを読み直す] を出すか（#341）: 理由が AI の状態の失敗で、
+ * 画像を選べない理由（readBlocked）に [ページを読み直す] を出すか（#341）: 理由が AI の状態の失敗で、
  * その code が session_expired のときだけ（板が無いときは板の理由が先）
  */
 export function readBlockedReload(o: { hasChain: boolean; status: AiStatusLike }): boolean {
@@ -221,9 +230,11 @@ export type ImportField =
 export type ImportSource = 'positions' | 'executions';
 
 export interface ImportRow {
-  /** 行の番号（1 から。確認表のキーと理由の文） */
+  /** 行の番号（1 から。確認表のキーと理由の文。画像を足しても通し・外しても振り直さない） */
   key: number;
   source: ImportSource;
+  /** 出どころの画像の番号（1 から。#406。CSV は null） */
+  image: number | null;
   /** 約定明細の新規 / 返済（建玉の一覧は null） */
   trade: 'open' | 'close' | null;
   product: ReadProduct;
@@ -314,7 +325,11 @@ export function initialRows(
   result: { kind: ReadKind; rows: readonly ReadRow[] },
   chain: Chain,
   holidays: Holidays,
+  /** keyFrom = 最初の行の番号（画像を足すとき前の続き。#406）、image = 出どころの画像の番号 */
+  opts: { keyFrom?: number; image?: number | null } = {},
 ): ImportRow[] {
+  const keyFrom = opts.keyFrom ?? 1;
+  const image = opts.image ?? null;
   const source: ImportSource = result.kind === 'executions' ? 'executions' : 'positions';
   return result.rows.map((r, i) => {
     const unreadable: ImportField[] = [];
@@ -335,8 +350,9 @@ export function initialRows(
     if (r.price === null) unreadable.push('entry');
     if (r.opened_on === null) unreadable.push('openedOn');
     const row: ImportRow = {
-      key: i + 1,
+      key: keyFrom + i,
       source,
+      image,
       trade,
       product: r.product,
       expiry,
@@ -457,7 +473,7 @@ function strikeIv(m: ChainMonth, k: number, basis: AtmBasis): number | null {
 /** 行を直す（利用者の入力。印「読めない」「年を補った」は残す。限月を直したら年の補いは消す） */
 export function editRow(
   row: ImportRow,
-  patch: Partial<Omit<ImportRow, 'key' | 'unreadable' | 'source'>>,
+  patch: Partial<Omit<ImportRow, 'key' | 'unreadable' | 'source' | 'image'>>,
 ): ImportRow {
   const next = { ...row, ...patch };
   if (patch.expiry !== undefined && patch.expiry !== row.expiry) next.yearFilled = false;
@@ -476,12 +492,26 @@ export interface NetInfo {
   closed: number;
   /** 足にする残りの枚数（新規 = 約定の枚数 − closed、返済 = 0） */
   remaining: number;
-  /** 相手の新規が明細に無かった枚数（返済の約定） */
+  /** 相手の新規が明細にも足し先のタブにも無かった枚数（返済の約定） */
   unmatched: number;
+  /** 返済で足し先のタブの足を減らした枚数（返済の約定。入れ先が作業中のタブのときだけ・1 枚以上のときだけ持つ。#406） */
+  fromTab?: number;
+}
+
+/** 突き合わせの結果（rows = 行の番号ごと、tab = 足し先のタブの足の index ごとに返済で減る枚数。#406） */
+export interface NetResult {
+  rows: Map<number, NetInfo>;
+  tab: number[];
 }
 
 const contractKey = (r: ImportRow): string =>
   isFuture(r.product) ? `${r.product}|${r.expiry}` : `${r.product}|${r.expiry}|${r.type}|${r.k}`;
+
+/** タブの足の銘柄のキー（contractKey と同じ形） */
+const legKey = (l: UiLeg['leg']): string =>
+  l.kind === 'future'
+    ? `${l.product}|${l.contract}`
+    : `${l.product}|${l.expiry}|${l.type === 'call' ? 'C' : 'P'}|${l.strike}`;
 
 /**
  * 約定明細の新規と返済の突き合わせ（先入れ先出し）。入れる・対象外でない・エラーの無い約定明細の行だけが入る
@@ -494,6 +524,19 @@ export function netRows(
   chain: Chain,
   holidays: Holidays,
 ): Map<number, NetInfo> {
+  return netWithTab(rows, chain, holidays, []).rows;
+}
+
+/**
+ * netRows に足し先のタブの足を新規として入れる（#406。入れ先が作業中のタブのとき）。タブの足の建てた日時は openedAt
+ * （無い足は最も古い扱い）。同じ日時なら新規が先・タブの足が先・行の番号の順。返済は明細の新規とタブの足を合わせて古い順に減らす
+ */
+export function netWithTab(
+  rows: readonly ImportRow[],
+  chain: Chain,
+  holidays: Holidays,
+  tabLegs: readonly UiLeg[],
+): NetResult {
   const out = new Map<number, NetInfo>();
   const live: { row: ImportRow; at: number }[] = [];
   for (const row of rows) {
@@ -515,30 +558,72 @@ export function netRows(
     if (l.row.openedTime !== null) lastAt.set(d, l.at);
     else l.at = lastAt.get(d) ?? l.at;
   }
-  const rank = (r: ImportRow) => (r.trade === 'open' ? 0 : 1);
-  live.sort((a, b) => a.at - b.at || rank(a.row) - rank(b.row) || a.row.key - b.row.key);
-  const opens = new Map<string, number[]>();
-  for (const { row } of live) {
-    const k = contractKey(row);
+  const tab = tabLegs.map(() => 0);
+  if (live.length === 0) return { rows: out, tab };
+  type Slot = { left: number; take: (n: number) => void; tab: boolean };
+  type Ev =
+    | { at: number; rank: 0 | 1; src: 0 | 1; ord: number; open: Slot; id: string }
+    | { at: number; rank: 1; src: 1; ord: number; close: ImportRow };
+  const evs: Ev[] = [];
+  tabLegs.forEach((l, i) => {
+    const slot: Slot = {
+      left: l.leg.qty,
+      take: (n) => {
+        tab[i] = (tab[i] ?? 0) + n;
+      },
+      tab: true,
+    };
+    const at = l.leg.openedAt ?? Number.NEGATIVE_INFINITY;
+    evs.push({ at, rank: 0, src: 0, ord: i, open: slot, id: `${legKey(l.leg)}|${l.leg.side}` });
+  });
+  for (const { row, at } of live) {
     if (row.trade === 'open') {
-      const id = `${k}|${row.side}`;
-      const q = opens.get(id);
-      if (q) q.push(row.key);
-      else opens.set(id, [row.key]);
+      const n = out.get(row.key) as NetInfo;
+      const slot: Slot = {
+        left: row.qty as number,
+        take: (k) => {
+          n.remaining -= k;
+          n.closed += k;
+        },
+        tab: false,
+      };
+      evs.push({
+        at,
+        rank: 0,
+        src: 1,
+        ord: row.key,
+        open: slot,
+        id: `${contractKey(row)}|${row.side}`,
+      });
+    } else evs.push({ at, rank: 1, src: 1, ord: row.key, close: row });
+  }
+  const cmp = (a: number, b: number) => (a < b ? -1 : a > b ? 1 : 0);
+  evs.sort((a, b) => cmp(a.at, b.at) || a.rank - b.rank || a.src - b.src || a.ord - b.ord);
+  const opens = new Map<string, Slot[]>();
+  for (const e of evs) {
+    if ('open' in e) {
+      const q = opens.get(e.id);
+      if (q) q.push(e.open);
+      else opens.set(e.id, [e.open]);
       continue;
     }
+    const row = e.close;
     let left = row.qty as number;
-    for (const key of opens.get(`${k}|${row.side === 'buy' ? 'sell' : 'buy'}`) ?? []) {
+    let fromTab = 0;
+    for (const s of opens.get(`${contractKey(row)}|${row.side === 'buy' ? 'sell' : 'buy'}`) ?? []) {
       if (left === 0) break;
-      const n = out.get(key) as NetInfo;
-      const take = Math.min(n.remaining, left);
-      n.remaining -= take;
-      n.closed += take;
+      const take = Math.min(s.left, left);
+      if (take === 0) continue;
+      s.left -= take;
+      s.take(take);
+      if (s.tab) fromTab += take;
       left -= take;
     }
-    (out.get(row.key) as NetInfo).unmatched = left;
+    const n = out.get(row.key) as NetInfo;
+    n.unmatched = left;
+    if (fromTab > 0) n.fromTab = fromTab;
   }
-  return out;
+  return { rows: out, tab };
 }
 
 /**
@@ -554,12 +639,103 @@ export function hiddenRow(row: ImportRow, view: RowView, net: NetInfo | undefine
   return row.trade === 'close' || (net !== undefined && net.remaining === 0);
 }
 
+// ---------------------------------------------------------------- 複数枚の画像・足し先のタブ（#406）
+
+const rowSig = (r: ImportRow): string =>
+  [
+    r.source,
+    r.trade,
+    r.product,
+    r.expiry,
+    r.type,
+    r.k,
+    r.side,
+    r.qty,
+    r.entry,
+    r.openedOn,
+    r.openedTime,
+  ].join('|');
+
+/**
+ * 印「前の画像と同じ」の行の番号: 番号の小さい画像の **入れる** 行と全部の欄が同じ行（同じ画像の中の同じ行には付けない
+ * = 分割の約定・同じ建玉を壊さない。勝手には外さない）。画像の無い行（CSV）は見ない
+ */
+export function dupKeys(rows: readonly ImportRow[]): Set<number> {
+  const firstImage = new Map<string, number>();
+  for (const r of rows) {
+    if (r.image === null || !r.include) continue;
+    const s = rowSig(r);
+    const cur = firstImage.get(s);
+    if (cur === undefined || r.image < cur) firstImage.set(s, r.image);
+  }
+  const out = new Set<number>();
+  for (const r of rows) {
+    if (r.image === null) continue;
+    const f = firstImage.get(rowSig(r));
+    if (f !== undefined && f < r.image) out.add(r.key);
+  }
+  return out;
+}
+
+/**
+ * 印「このタブにある」の行の番号（建玉の一覧の行で、足し先のタブの足と商品・限月・C/P・行使価格・売買・枚数・建値・
+ * 建てた日時が同じ。勝手には外さない）
+ */
+export function tabSameKeys(rows: readonly ImportRow[], tabLegs: readonly UiLeg[]): Set<number> {
+  const sigs = new Set(
+    tabLegs.map(({ leg: l }) => [legKey(l), l.side, l.qty, l.entry, l.openedAt ?? null].join('|')),
+  );
+  const out = new Set<number>();
+  for (const r of rows) {
+    if (r.source !== 'positions' || r.openedOn === null) continue;
+    const at = openedAtOf(r.openedOn, r.openedTime);
+    const key = isFuture(r.product)
+      ? `${r.product}|${r.expiry}`
+      : `${r.product}|${r.expiry}|${r.type}|${r.k}`;
+    if (sigs.has([key, r.side, r.qty, r.entry, at].join('|'))) out.add(r.key);
+  }
+  return out;
+}
+
+/** 建玉の一覧と約定明細が混ざったときの理由（先頭の行の種類と違う行の画像の番号を出す。混ざっていなければ null） */
+export function mixedReason(rows: readonly ImportRow[]): string | null {
+  const first = rows[0]?.source;
+  const other = [...new Set(rows.filter((r) => r.source !== first).map((r) => r.image ?? 0))].sort(
+    (a, b) => a - b,
+  );
+  if (other.length === 0) return null;
+  return `建玉の一覧と約定明細が混ざっています（${other.map((n) => `画像 ${n}`).join('・')} を外してください）`;
+}
+
+/** 足した後のタブの足が保存の上限を超えるときの理由 */
+export const tabLegsOverText = (n: number): string =>
+  `足した後のタブの足が ${n} 本で、1 つのタブの上限 ${MAX_SAVED_LEGS} 本を超えています（行を外すか、新しいタブに入れてください）`;
+
 // ---------------------------------------------------------------- 入れる
+
+/** 作業中のタブに足したときの [元に戻す] の控え（#406） */
+export interface AppendUndo {
+  tab: number;
+  /** 足す前の足（返済で減らす前） */
+  before: UiLeg[];
+  /** 足した後の足 */
+  after: UiLeg[];
+  /** 足したときに保有の印を付けた（[元に戻す] で外す） */
+  heldSet: boolean;
+}
+
+export type ImportUndo =
+  | { target: 'new_tab'; newTab: NewTabUndo }
+  | { target: 'current'; append: AppendUndo };
 
 export interface ImportPlanOk {
   ok: true;
+  target: ImportTarget;
+  /** 主の action（新しいタブ = openPositionInNewTab、作業中のタブ = replaceLegs） */
   action: Action;
-  undo: NewTabUndo;
+  /** 順に dispatch する action（作業中のタブで印を付けるなら replaceLegs + setTabHeld） */
+  actions: Action[];
+  undo: ImportUndo;
   legs: UiLeg[];
   /** 確認表の行の番号ごとの印「IV 仮」（入れた行だけ） */
   ivProvisional: number[];
@@ -569,6 +745,12 @@ export interface ImportPlanOk {
 }
 
 export type ImportPlan = ImportPlanOk | { ok: false; reasons: string[] };
+
+/** [元に戻す] ができないときの文（作業中のタブに足した。#406） */
+export const IMPORT_APPEND_UNDO_TEXT = {
+  edited: '足したタブを編集した（または切り替えた）ので戻しません',
+  gone: '足したタブはもう閉じています',
+} as const;
 
 function buildLeg(
   row: ImportRow,
@@ -613,8 +795,9 @@ function buildLeg(
 }
 
 /**
- * [新しいタブに入れる] の action と [元に戻す] の控え（押せないなら理由）。入れる行が 0・エラーの行あり・タブが上限 →
- * ok: false。held = 「保有の印を付ける」
+ * 入れる action と [元に戻す] の控え（押せないなら理由）。入れる行が 0・エラーの行あり・種類が混ざった・タブが上限・
+ * 足した後が 200 本超 → ok: false。held = 「保有の印を付ける」。target（#406）= 新しいタブ（既定）/ 作業中のタブに足す
+ * （replaceLegs。約定明細の返済は作業中のタブの足も先入れ先出しで減らし、0 枚の足は外す）
  */
 export function importPlan(
   rows: readonly ImportRow[],
@@ -623,12 +806,16 @@ export function importPlan(
   state: State,
   held: boolean,
   basis: AtmBasis = 'B',
+  target: ImportTarget = 'new_tab',
 ): ImportPlan {
+  const mixed = mixedReason(rows);
+  if (mixed) return { ok: false, reasons: [mixed] };
   const reasons: string[] = [];
   const take: ImportRow[] = [];
   const iv: number[] = [];
   const exec = rows.some((r) => r.source === 'executions');
-  const net = exec ? netRows(rows, chain, holidays) : null;
+  const tabLegs = target === 'current' ? state.legs : [];
+  const net = exec ? netWithTab(rows, chain, holidays, tabLegs) : null;
   for (const row of rows) {
     const v = rowView(row, chain, holidays);
     if (v.excluded !== null || !row.include) continue;
@@ -638,34 +825,86 @@ export function importPlan(
     }
     if (row.source === 'executions') {
       // 残りのある新規の約定だけ（枚数 = 残り）。返済・決済済みは足にしない
-      const n = net?.get(row.key);
+      const n = net?.rows.get(row.key);
       if (row.trade !== 'open' || !n || n.remaining === 0) continue;
       take.push({ ...row, qty: n.remaining });
     } else take.push(row);
     if (v.ivProvisional) iv.push(row.key);
   }
-  if (take.length === 0 && reasons.length === 0)
+  const reduced = net ? net.tab.filter((n) => n > 0).length : 0;
+  if (take.length === 0 && reasons.length === 0 && reduced === 0)
     reasons.push(exec ? '残りのある新規の約定がありません' : '入れる行がありません');
   if (reasons.length) return { ok: false, reasons };
   // 保存の読み取りの上限（ui/persist.ts の MAX_SAVED_LEGS）を超えるタブは再読み込みで捨てられるので入れない
-  if (take.length > MAX_SAVED_LEGS) return { ok: false, reasons: [legsOverText(take.length)] };
-  let legs: UiLeg[];
+  if (target === 'new_tab' && take.length > MAX_SAVED_LEGS)
+    return { ok: false, reasons: [legsOverText(take.length)] };
+  let built: Omit<UiLeg, 'id'>[];
   try {
-    legs = take.map((r, i) => ({ ...buildLeg(r, chain, holidays, basis), id: i + 1 }));
+    built = take.map((r) => buildLeg(r, chain, holidays, basis));
   } catch (e) {
     return { ok: false, reasons: [e instanceof Error ? e.message : String(e)] };
   }
+  const ivNote = ivProvisionalNote(iv);
+  if (target === 'current') {
+    const before = state.legs.slice();
+    const kept = before.flatMap((l, i) => {
+      const c = net?.tab[i] ?? 0;
+      if (c === 0) return [l];
+      const q = l.leg.qty - c;
+      return q > 0 ? [{ ...l, leg: { ...l.leg, qty: q } }] : [];
+    });
+    const legs = built.map((l, i) => ({ ...l, id: state.nextId + i }));
+    const after = [...kept, ...legs];
+    if (after.length > MAX_SAVED_LEGS)
+      return { ok: false, reasons: [tabLegsOverText(after.length)] };
+    const tab = state.activeTab;
+    const heldSet = held && !activeHeld(state) && after.length > 0;
+    const action: Action = { type: 'replaceLegs', legs: after, expect: before, tab };
+    const name = state.tabs.find((t) => t.id === tab)?.name ?? '';
+    const parts: string[] = [];
+    if (legs.length > 0) parts.push(`建玉 ${legs.length} 本をタブ ${name} に足した`);
+    if (reduced > 0)
+      parts.push(`${legs.length > 0 ? '' : `タブ ${name} の`}返済で足 ${reduced} 本を減らした`);
+    return {
+      ok: true,
+      target,
+      action,
+      actions: heldSet ? [action, { type: 'setTabHeld', held: true }] : [action],
+      undo: { target, append: { tab, before, after, heldSet } },
+      legs,
+      ivProvisional: iv,
+      text: parts.join('・'),
+      ivNote,
+    };
+  }
+  const legs = built.map((l, i) => ({ ...l, id: i + 1 }));
   const plan = newTabPlan(state, legs, held);
   if (!plan) return { ok: false, reasons: [TABS_FULL_TEXT] };
   return {
     ok: true,
+    target,
     action: plan.action,
-    undo: plan.undo,
+    actions: [plan.action],
+    undo: { target, newTab: plan.undo },
     legs,
     ivProvisional: iv,
     text: `建玉 ${legs.length} 本を新しいタブに入れた`,
-    ivNote: ivProvisionalNote(iv),
+    ivNote,
   };
+}
+
+/**
+ * 作業中のタブに足した [元に戻す]（#406）: 作業中のタブが同じで、足が足したときのまま（sameUiLeg・同じ並び）なら逆向きの
+ * replaceLegs（印を付けたなら外す）。違えば edited（利用者の操作を黙って捨てない）、タブが無ければ gone
+ */
+export function appendUndoActions(s: State, u: AppendUndo): Action[] | 'edited' | 'gone' {
+  if (!s.tabs.some((t) => t.id === u.tab)) return 'gone';
+  if (s.activeTab !== u.tab) return 'edited';
+  if (s.legs.length !== u.after.length || s.legs.some((l, i) => !sameUiLeg(l, u.after[i] as UiLeg)))
+    return 'edited';
+  const out: Action[] = [{ type: 'replaceLegs', legs: u.before, expect: u.after, tab: u.tab }];
+  if (u.heldSet && activeHeld(s)) out.push({ type: 'setTabHeld', held: false });
+  return out;
 }
 
 /**

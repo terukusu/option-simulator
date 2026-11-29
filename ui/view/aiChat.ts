@@ -559,7 +559,7 @@ export function aiErrorText(code: string, remainingUsd: number | null = null): s
     case 'network':
       return '接続できませんでした（ネットワーク）。もう一度送ってください';
     case 'incomplete':
-      return '応答が途中で切れました（費用は予約額で数えています）';
+      return '応答が途中で切れました';
     case 'budget_exceeded':
       return remainingUsd !== null
         ? `今日の上限に届きます（残り $${remainingUsd.toFixed(2)}）。日付が変わると戻ります`

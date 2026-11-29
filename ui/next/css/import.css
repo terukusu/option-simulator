@@ -76,21 +76,106 @@ dialog.sheet.import {
   white-space: nowrap;
 }
 
-.imp-preview {
+/* ===== 画像の一覧（#406。1 行 = 1 枚: 小さなプレビュー・番号と寸法・状態・[読み直す] [外す]） ===== */
+.imp-images-box {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.imp-images {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
   margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.imp-image {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
 }
 
 .imp-canvas {
   display: block;
-  max-width: min(100%, 320px);
-  max-height: 220px;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 48px;
+  height: auto;
+  max-height: 64px;
   border: 1px solid var(--line-2);
   border-radius: var(--r-sm);
   background: var(--s1);
+}
+
+.imp-canvas.empty {
+  width: 36px;
+  height: 48px;
+}
+
+.imp-image-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.imp-image-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+}
+
+.imp-image-no {
+  font-size: var(--fs-sub);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 状態の文（失敗の理由は折り返す説明文） */
+.imp-image-state {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.imp-image-state.bad {
+  color: var(--warn);
+}
+
+.imp-image-acts {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.imp-image-acts .btn {
+  white-space: nowrap;
+}
+
+/* 入れ先（#406）: 見出し + Seg */
+.imp-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--sp-2);
+}
+
+.imp-target-label {
+  color: var(--ink-2);
+  font-size: var(--fs-sub);
+  white-space: nowrap;
 }
 
 .imp-meta {
@@ -119,6 +204,12 @@ dialog.sheet.import {
   color: var(--ink);
   font-size: var(--fs-sub);
   line-height: 1.45;
+}
+
+/* 画像の注意は 1 行の文（#406。箇条書きにしない） */
+p.imp-notice {
+  display: block;
+  padding: 6px var(--sp-2);
 }
 
 /* CSV の注意（送らない = 警告の色にしない） */

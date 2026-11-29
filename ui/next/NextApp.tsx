@@ -775,7 +775,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   const { loadError, legError } = state;
   const hasChain = state.chain !== null;
   // 画像から建玉を読み取る…（#318。パレット・保有ポジションの一覧）が押せない理由: 板なし・（AI のパネルが読んだ状態で）AI が無効・今日の上限。
-  // 状態をまだ読んでいなければ押せる（ダイアログが読んで [読み取る] を判定する）
+  // 状態をまだ読んでいなければ押せる（ダイアログが読んで [画像を選ぶ] を判定する）
   const importBlocked = importEntryBlocked(hasChain, aiStatus);
   // 約定明細の CSV から建玉を作る…（#403）: 板が無いときだけ押せない（送らないので AI の状態に依らない）
   const importCsvBlocked = csvEntryBlocked(hasChain);
