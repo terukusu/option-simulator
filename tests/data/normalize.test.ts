@@ -79,8 +79,8 @@ describe('正規化（合成の固定 JSON）', () => {
       }
     });
 
-    it('JPX の IV が欠けた行は印が付くが、IV は価格から求めるので節点のまま', () => {
-      const missing = m1.strikes.filter((s) => s[s.otmType].jpxIvMissing);
+    it('データ元の IV が欠けた行は印が付くが、IV は価格から求めるので節点のまま', () => {
+      const missing = m1.strikes.filter((s) => s[s.otmType].sourceIvMissing);
       expect(missing.length).toBe(2);
       for (const s of missing) expect(s.mark).toBe('node');
     });
@@ -308,7 +308,7 @@ describe('ATM の基準 A / B（AC20 のうち model / data で見られる部�
     expect(axisOrigin(c, 'B')).toBe(c.months[0]?.F);
   });
 
-  it('JPX の is_atm は判定に使わない（書き換えても ATM は同じ）', () => {
+  it('データ元の is_atm は判定に使わない（書き換えても ATM は同じ）', () => {
     const j = fixture('latest');
     for (const m of j.months) for (const r of m.rows) r.call.is_atm = r.put.is_atm = r.k === 50000;
     const c = normalizeChain(j);

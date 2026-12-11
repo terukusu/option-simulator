@@ -53,7 +53,7 @@ QUERY_THREADS = 4  # 候補内の並列（カレンダー・現物を別のス�
 # 1 プロセスで同時に走る BigQuery の呼び出しの上限。requests の接続プールの既定の大きさ（DEFAULT_POOLSIZE）と同じにし、
 # 要求のスレッド（gunicorn --threads 8）+ QUERY_THREADS が同時に読んでもプールを超えない（超えると urllib3 が WARNING）
 BQ_CONCURRENCY = 10
-DELAYED_MINUTES = 15  # JPX のページの遅れ（板の JSON の delayed_minutes）
+DELAYED_MINUTES = 15  # 既定の供給元（取り込むページ）の遅れ（板の JSON の delayed_minutes）
 
 # ---- IV 推移（/api/atm_iv。表 atm_cm_iv の iv30、#79。docs/design.md 7.1・7.3・13.4） ----
 # 足 → (読む足の秒数, 1 回の最大日数, 右端の既定の日数)。最大はビューアーの BARS_RANGE と同じ。既定は画面の 1 回分と同じ

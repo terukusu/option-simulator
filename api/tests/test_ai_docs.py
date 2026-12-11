@@ -56,7 +56,7 @@ def test_toc_titles_drop_development_history(idx):
     assert not re.search(r"#[0-9]", toc) and not re.search(r"\b[KDQ][0-9]+\b", toc)
     assert idx.get("design", "5.10").title == "証拠金の概算"
     assert idx.get("design", "5.9").title == "ATM の判定"
-    assert idx.get("design", "5.6.1").title == "JPX グリークの単位"
+    assert idx.get("design", "5.6.1").title == "データ元のグリークの単位"
     # 見出しの行（本文の 1 行目）は文書のまま
     assert idx.get("design", "5.10").text.startswith(
         "### 5.10 証拠金の概算（#131・#150。今の必要証拠金は JSCC の計算 = #382）\n")
@@ -165,7 +165,7 @@ def test_chapter_5_returns_head_and_outline(idx):
     text, err = r({"file": "design", "section": "5"})
     assert not err and text.startswith("[設計書 5「価格モデル」]\n## 5. 価格モデル\n")
     assert len(idx.get("design", "5").parts()) == 1 and "part" not in text.split("\n", 1)[0]
-    for line in ("- 5.1 ", "- 5.10 証拠金の概算\n", "  - 5.10.1 ", "  - 5.6.1 JPX グリークの単位\n", "- 5.15 "):
+    for line in ("- 5.1 ", "- 5.10 証拠金の概算\n", "  - 5.10.1 ", "  - 5.6.1 データ元のグリークの単位\n", "- 5.15 "):
         assert line in text
     body_5101 = idx.get("design", "5.10.1").text.split("\n", 1)[1].strip()
     assert body_5101[:40] not in text and "### 5.1 " not in text

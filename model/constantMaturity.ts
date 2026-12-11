@@ -3,7 +3,7 @@
  *
  * optionchan の表 `atm_cm_iv` の iv30 と同じ定義（optionchan `sql/cm/atm_cm.sql` の `-- cm:begin`〜`-- cm:end`。
  * 照合したのは api/contract/optionchan_commit.txt の固定コミット）。シミュレーターのモデルの ATM IV（K7。Black-76 で
- * 逆算したスマイル）とは別の定義なので混ぜない。値は JPX の bid_iv / ask_iv の %（小数にしない）。
+ * 逆算したスマイル）とは別の定義なので混ぜない。値はデータ元の bid_iv / ask_iv の %（小数にしない）。
  *
  * 1. 使える気配 ok = bid > 0 かつ ask ≥ bid かつ (ask − bid)·2 ≤ 0.3·(ask + bid)。mid = (bid + ask) / 2。
  *    mid IV = ok かつ bid_iv > 0 かつ ask_iv > 0 のとき (bid_iv + ask_iv) / 2

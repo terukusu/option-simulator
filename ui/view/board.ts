@@ -22,8 +22,8 @@ export interface BoardSideCell {
   quote: QuoteState;
   /** 両側気配が無い（bid / ask の操作では既定の手入力値で足を入れる） */
   noQuote: boolean;
-  /** 気配はあるのに JPX の IV が両方無い（板が気配の IV を持たない供給元なら付けない） */
-  jpxIvMissing: boolean;
+  /** 気配はあるのにデータ元の IV が両方無い（板が気配の IV を持たない供給元なら付けない） */
+  sourceIvMissing: boolean;
 }
 
 export interface BoardRow {
@@ -76,7 +76,7 @@ export function boardRows(chain: Chain, month: ChainMonth): BoardRow[] {
         delta: delta(chain, month, info.k, type, info.smileIv),
         quote: si.quote,
         noQuote: si.quote !== 'two_sided',
-        jpxIvMissing: si.jpxIvMissing,
+        sourceIvMissing: si.sourceIvMissing,
       };
     };
     return {
@@ -206,7 +206,7 @@ export function rowMarkLabels(row: BoardRow): string[] {
 export function sideMarkLabels(cell: BoardSideCell): string[] {
   const out: string[] = [];
   if (cell.noQuote) out.push('気配なし');
-  if (cell.jpxIvMissing) out.push('JPX の IV 欠損');
+  if (cell.sourceIvMissing) out.push('データ元の IV 欠損');
   return out;
 }
 

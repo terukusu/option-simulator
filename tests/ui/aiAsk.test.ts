@@ -102,9 +102,9 @@ const DOCS = {
 } as const;
 
 describe('#136 AC1 [AI に聞く] の説明の節', () => {
-  it('索引の規則が read_doc の例と同じ（マニュアル 8.5「追証マップ」・設計書 5.6.1「JPX グリークの単位」）', () => {
+  it('索引の規則が read_doc の例と同じ（マニュアル 8.5「追証マップ」・設計書 5.6.1「データ元のグリークの単位」）', () => {
     expect(DOCS['user-guide']).toContainEqual({ id: '8.5', title: '追証マップ' });
-    expect(DOCS.design).toContainEqual({ id: '5.6.1', title: 'JPX グリークの単位' });
+    expect(DOCS.design).toContainEqual({ id: '5.6.1', title: 'データ元のグリークの単位' });
     // design は 3 章・5 章だけ
     expect(DOCS.design.every((s) => /^[35](\.|$)/.test(s.id))).toBe(true);
   });

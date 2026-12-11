@@ -47,12 +47,12 @@ describe('気配だけの板（#154・#272）', () => {
     expect(normalizeChain(fixture('latest')).quoteIvProvided).toBe(true);
   });
 
-  it('(c) どのセルにも「JPX の IV 欠損」の印が無い', () => {
+  it('(c) どのセルにも「データ元の IV 欠損」の印が無い', () => {
     for (const m of chain.months) {
       for (const row of boardRows(chain, m)) {
         for (const cell of [row.call, row.put]) {
-          expect(cell.jpxIvMissing).toBe(false);
-          expect(sideMarkLabels(cell)).not.toContain('JPX の IV 欠損');
+          expect(cell.sourceIvMissing).toBe(false);
+          expect(sideMarkLabels(cell)).not.toContain('データ元の IV 欠損');
         }
       }
     }
@@ -128,7 +128,7 @@ describe('気配だけの板（#154・#272）', () => {
     expect(c.months.every((m) => m.smile !== null)).toBe(true);
   });
 
-  it('AI のツールの結果と文脈は元の板と同じ（#272。AI は気配の IV・JPX グリーク・ATM の表示を直接は読まない）', () => {
+  it('AI のツールの結果と文脈は元の板と同じ（#272。AI は気配の IV・データ元のグリーク・ATM の表示を直接は読まない）', () => {
     // fixtures/synthetic/ai_tools.json と同じ組み立て（文脈・事前計算 5 本・ツール 12 本の結果と失敗）。中継の pytest
     // （api/tests/test_ai_tools.py）が ai_tools.json を形に通すので、同じ文字列なら気配だけの板でも中継の形を通る。
     // 注意: スマイルは気配が両側とも無い側で約定（price）から節点を作る（model/smile.ts の buildNode）。合成の latest.json
@@ -142,7 +142,7 @@ describe('気配だけの板（#154・#272）', () => {
     expect(buildAiToolsFixture(same)).toBe(buildAiToolsFixture(orig));
   });
 
-  it('IV 推移の「今」の 1 点は出ない（null）、元の板では出る（#272。iv30 は JPX の bid_iv / ask_iv・is_atm で計算する）', () => {
+  it('IV 推移の「今」の 1 点は出ない（null）、元の板では出る（#272。iv30 はデータ元の bid_iv / ask_iv・is_atm で計算する）', () => {
     expect(ivNowValue(json, new Set())).toBeNull();
     const orig = ivNowValue(fixture('latest'), new Set());
     expect(Number.isFinite(orig?.iv)).toBe(true);

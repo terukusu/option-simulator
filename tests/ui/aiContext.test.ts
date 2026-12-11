@@ -30,7 +30,7 @@ describe('buildAiContext', () => {
   if (!env) throw new Error('環境が無い');
   const ctx = buildAiContext(env);
 
-  it('許可リストの形（JPX のグリーク・気配の IV・数量・板の行・自由な文字列を送らない）', () => {
+  it('許可リストの形（データ元のグリーク・気配の IV・数量・板の行・自由な文字列を送らない）', () => {
     const top = Object.keys(ctx).sort();
     expect(top).toEqual(['capital', 'expiries', 'position', 'precomputed', 'scenario', 'snapshot']);
     const keys = keysOf(ctx);

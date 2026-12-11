@@ -62,7 +62,7 @@ def test_roundtrip_fixture(name, reason):
 
 @pytest.mark.parametrize("spot_rows", ["null_row", "empty"])
 def test_roundtrip_quotes_only_board(spot_rows):
-    """#272: 気配だけの供給元（option_price の IV・JPX グリーク・ATM の表示・約定・取引高・建玉・清算値が NULL、
+    """#272: 気配だけの供給元（option_price の IV・データ元のグリーク・ATM の表示・約定・取引高・建玉・清算値が NULL、
     現物なし = spot_price_latest が NULL の 1 行 / 0 行）でも使える板（latest）を返し、JSON は元の板の同じ項目を
     null にしたもの（全キーあり）"""
     fx, w, now = fixture_world("latest", quotes_only)

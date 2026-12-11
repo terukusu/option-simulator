@@ -1,18 +1,18 @@
 /**
- * JPX グリークの単位の換算と AC7 の照合（設計 5.6「JPX グリークの単位」・2.2 AC7。#37）。
- * 値はすべて合成（Black-76 から JPX の単位で作った架空の値）。実データは tests/data/jpxGreeksLocal.test.ts（手元だけ）。
+ * データ元のグリークの単位の換算と AC7 の照合（設計 5.6「データ元のグリークの単位」・2.2 AC7。#37）。
+ * 値はすべて合成（Black-76 からデータ元の単位で作った架空の値）。実データは tests/data/sourceGreeksLocal.test.ts（手元だけ）。
  */
 import { describe, expect, it } from 'vitest';
+import { buildMarketContext } from '../../data/legs';
+import { normalizeChain } from '../../data/normalize';
 import {
   AC7_TOLERANCE,
   ac7Check,
   compareAc7,
-  isFreshJpx,
-  JPX_FRESH_MINUTES,
-  jpxDisplayGreeks,
-} from '../../data/jpxGreeks';
-import { buildMarketContext } from '../../data/legs';
-import { normalizeChain } from '../../data/normalize';
+  isFreshSource,
+  SOURCE_FRESH_MINUTES,
+  sourceDisplayGreeks,
+} from '../../data/sourceGreeks';
 import { black76Greeks, black76Price } from '../../model/black76';
 import { evaluatePosition, type Leg, preparePosition } from '../../model/position';
 import { ZERO_SCENARIO } from '../../model/scenario';
@@ -22,16 +22,16 @@ import { rng } from '../support/synthChain';
 
 const R = 0.005;
 
-/** JPX の単位（原資産 1 単位・1 円・1 暦日・IV 1pt、乗数なし）の値を Black-76 から作る */
-function jpxUnits(type: 'call' | 'put', F: number, K: number, T: number, sigma: number) {
+/** データ元の単位（原資産 1 単位・1 円・1 暦日・IV 1pt、乗数なし）の値を Black-76 から作る */
+function sourceUnits(type: 'call' | 'put', F: number, K: number, T: number, sigma: number) {
   const g = black76Greeks(type, F, K, T, sigma, R);
   return { delta: g.delta, gamma: g.gamma, theta: g.theta / 365, vega: g.vega / 100 };
 }
 
 const close = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
 
-describe('jpxDisplayGreeks（JPX の単位 → 5.6 の表示単位）', () => {
-  it('合成の 300 ケースで model/ の displayGreeks（足の IV = JPX の IV）と相対 1e-9 で一致する（種 37）', () => {
+describe('sourceDisplayGreeks（データ元の単位 → 5.6 の表示単位）', () => {
+  it('合成の 300 ケースで model/ の displayGreeks（足の IV = データ元の IV）と相対 1e-9 で一致する（種 37）', () => {
     const rand = rng(37);
     for (let i = 0; i < 300; i++) {
       const F = 40_000 + rand() * 40_000;
@@ -61,9 +61,9 @@ describe('jpxDisplayGreeks（JPX の単位 → 5.6 の表示単位）', () => {
         iv: sigma,
       };
       const app = evaluatePosition(preparePosition([leg], ctx), ZERO_SCENARIO, ctx).total;
-      const jpx = jpxDisplayGreeks(jpxUnits(type, F, K, T, sigma), { side, qty });
-      expect(jpx).not.toBeNull();
-      if (jpx === null) continue;
+      const src = sourceDisplayGreeks(sourceUnits(type, F, K, T, sigma), { side, qty });
+      expect(src).not.toBeNull();
+      if (src === null) continue;
       for (const key of [
         'deltaLarge',
         'deltaMini',
@@ -71,8 +71,8 @@ describe('jpxDisplayGreeks（JPX の単位 → 5.6 の表示単位）', () => {
         'thetaPerDay',
         'vegaPerPt',
       ] as const) {
-        if (!close(jpx[key], app[key])) {
-          throw new Error(`${key}: ケース ${i} で ${jpx[key]} ≠ ${app[key]}`);
+        if (!close(src[key], app[key])) {
+          throw new Error(`${key}: ケース ${i} で ${src[key]} ≠ ${app[key]}`);
         }
       }
     }
@@ -80,51 +80,53 @@ describe('jpxDisplayGreeks（JPX の単位 → 5.6 の表示単位）', () => {
 
   it('架空の値: 買い 1 枚は乗数 1,000 を掛け、売り 2 枚は符号を反転して 2 倍', () => {
     const g = { delta: 0.5, gamma: 0.0001, theta: -20, vega: 60 };
-    expect(jpxDisplayGreeks(g, { side: 'buy', qty: 1 })).toEqual({
+    expect(sourceDisplayGreeks(g, { side: 'buy', qty: 1 })).toEqual({
       deltaLarge: 0.5,
       deltaMini: 5,
       gammaPer100: 0.01,
       thetaPerDay: -20_000,
       vegaPerPt: 60_000,
     });
-    const sell = jpxDisplayGreeks({ ...g, delta: -0.25 }, { side: 'sell', qty: 2 });
+    const sell = sourceDisplayGreeks({ ...g, delta: -0.25 }, { side: 'sell', qty: 2 });
     expect(sell?.deltaLarge).toBeCloseTo(0.5, 12);
     expect(sell?.deltaMini).toBeCloseTo(5, 12);
     expect(sell?.thetaPerDay).toBe(40_000);
     expect(sell?.vegaPerPt).toBe(-120_000);
     // 乗数を変えると（ミニ OP 相当 100）ラージ換算は 1/10
-    expect(jpxDisplayGreeks(g, { side: 'buy', qty: 1, multiplier: 100 })?.deltaLarge).toBe(0.05);
+    expect(sourceDisplayGreeks(g, { side: 'buy', qty: 1, multiplier: 100 })?.deltaLarge).toBe(0.05);
   });
 
-  it('JPX のグリークが欠けた足・枚数が不正な足は null（例外・NaN を出さない）', () => {
+  it('データ元のグリークが欠けた足・枚数が不正な足は null（例外・NaN を出さない）', () => {
     const g = { delta: 0.5, gamma: 0, theta: -20, vega: 60 };
     for (const key of ['delta', 'gamma', 'theta', 'vega'] as const) {
-      expect(jpxDisplayGreeks({ ...g, [key]: null }, { side: 'buy', qty: 1 })).toBeNull();
-      expect(jpxDisplayGreeks({ ...g, [key]: Number.NaN }, { side: 'buy', qty: 1 })).toBeNull();
+      expect(sourceDisplayGreeks({ ...g, [key]: null }, { side: 'buy', qty: 1 })).toBeNull();
+      expect(sourceDisplayGreeks({ ...g, [key]: Number.NaN }, { side: 'buy', qty: 1 })).toBeNull();
     }
-    expect(jpxDisplayGreeks(g, { side: 'buy', qty: 0 })).toBeNull();
-    expect(jpxDisplayGreeks(g, { side: 'buy', qty: Number.POSITIVE_INFINITY })).toBeNull();
+    expect(sourceDisplayGreeks(g, { side: 'buy', qty: 0 })).toBeNull();
+    expect(sourceDisplayGreeks(g, { side: 'buy', qty: Number.POSITIVE_INFINITY })).toBeNull();
   });
 });
 
-describe('isFreshJpx（約定時刻が新しい JPX グリークだけを照合に使う）', () => {
+describe('isFreshSource（約定時刻が新しいデータ元のグリークだけを照合に使う）', () => {
   const snap = Date.parse('2026-10-13T21:31:00+09:00');
   const side = (t: string | null) => ({ price_time: t, delta: 0.3 });
-  it(`約定から ${JPX_FRESH_MINUTES} 分以内は新しい、それより古い・未来・時刻なしは新しくない`, () => {
-    expect(isFreshJpx(side('2026-10-13T21:31:00+09:00'), snap)).toBe(true);
-    expect(isFreshJpx(side('2026-10-13T21:26:00+09:00'), snap)).toBe(true);
-    expect(isFreshJpx(side('2026-10-13T21:25:59+09:00'), snap)).toBe(false);
-    expect(isFreshJpx(side('2026-10-13T21:32:00+09:00'), snap)).toBe(false);
-    expect(isFreshJpx(side(null), snap)).toBe(false);
-    expect(isFreshJpx({ price_time: '2026-10-13T21:30:00+09:00', delta: null }, snap)).toBe(false);
-    expect(isFreshJpx(side('2026-10-13T21:20:00+09:00'), snap, 15)).toBe(true);
+  it(`約定から ${SOURCE_FRESH_MINUTES} 分以内は新しい、それより古い・未来・時刻なしは新しくない`, () => {
+    expect(isFreshSource(side('2026-10-13T21:31:00+09:00'), snap)).toBe(true);
+    expect(isFreshSource(side('2026-10-13T21:26:00+09:00'), snap)).toBe(true);
+    expect(isFreshSource(side('2026-10-13T21:25:59+09:00'), snap)).toBe(false);
+    expect(isFreshSource(side('2026-10-13T21:32:00+09:00'), snap)).toBe(false);
+    expect(isFreshSource(side(null), snap)).toBe(false);
+    expect(isFreshSource({ price_time: '2026-10-13T21:30:00+09:00', delta: null }, snap)).toBe(
+      false,
+    );
+    expect(isFreshSource(side('2026-10-13T21:20:00+09:00'), snap, 15)).toBe(true);
   });
 });
 
 describe('compareAc7（AC7 の閾値）', () => {
-  const pair = (aD: number, jD: number, aV: number, jV: number) => ({
+  const pair = (aD: number, sD: number, aV: number, sV: number) => ({
     app: { deltaLarge: aD, vegaPerPt: aV },
-    jpx: { deltaLarge: jD, vegaPerPt: jV },
+    source: { deltaLarge: sD, vegaPerPt: sV },
   });
   it('合計の差が gross × 5% 以内なら ok、超えれば ng（Δ と V を別々に判定）', () => {
     // gross Δ = 1.0、gross V = 100,000 → 許容 0.05 と 5,000
@@ -144,7 +146,7 @@ describe('compareAc7（AC7 の閾値）', () => {
 
   it('売りと買いで打ち消し合っても gross で判定し、小さい組は下限（Δ 0.01 枚・V 10 円）で判定する', () => {
     const c = compareAc7([pair(0.3, 0.3, 30_000, 30_000), pair(-0.29, -0.3, -30_000, -30_000)]);
-    expect(c.delta.jpx).toBeCloseTo(0, 12);
+    expect(c.delta.source).toBeCloseTo(0, 12);
     expect(c.delta.gross).toBeCloseTo(0.6, 12);
     expect(c.ok).toBe(true);
     const small = compareAc7([pair(0.009, 0.001, 9, 1)]);
@@ -160,7 +162,7 @@ describe('compareAc7（AC7 の閾値）', () => {
 });
 
 describe('ac7Check（板から足を組んで照合する）', () => {
-  // 合成の板のグリークは JPX と同じ単位（Γ の丸めだけ違う）で、スナップショット時刻の F・生成の IV で付けてある
+  // 合成の板のグリークはデータ元と同じ単位（Γ の丸めだけ違う）で、スナップショット時刻の F・生成の IV で付けてある
   const chain = normalizeChain(fixture('latest'));
   const ctx = buildMarketContext(chain);
 

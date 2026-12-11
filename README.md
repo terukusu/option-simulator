@@ -233,6 +233,7 @@ api/（Python 3.13・Flask）  /api/chain・/api/calendar・/api/atm_iv・/api/a
 計算はすべてブラウザで行います。サーバーは板などの JSON を返すのと、AI への中継だけです。
 
 - **データ元**: 毎分取り込んだ板を蓄積した BigQuery の最新スナップショット（データ形式と、依存する列・型の契約は [`docs/design.md`](docs/design.md) 4.1・7 章）、または JSON ファイル（`DATA_SOURCE=file`・画面のファイル選択）。手元では合成の板（`fixtures/synthetic/`）だけで GCP なしに動きます
+- **所定のフォーマットなら、どこのデータでも**: 板の契約（[`docs/data-sources.md`](docs/data-sources.md) 2 章）を満たせば、どこから持ってきたデータでも動きます。既定は毎分取り込んだ板を蓄積した BigQuery で、`file`・`quotes` など別の仕組みで用意したデータでも動かせます
 - **ほかの供給元**: 自分で契約した API から書き出した気配の一覧を読み込む方式（アダプタ。`DATA_SOURCE=quotes`）。データ形式・足し方・候補の比較は [`docs/data-sources.md`](docs/data-sources.md)
 - **汎用の構成**: 誰でも clone して自分の環境（自分の GCP プロジェクト・自分の板の BigQuery）で使えるように作っています。プロジェクト ID・URL・アカウントなどの個人の値はコードに書かず、変数で受け取ります（[`CLAUDE.md`](CLAUDE.md) の「リポジトリに置くもの / 置かないもの」）
 - **AI の中継**: ブラウザの会話を `api/` の `/api/ai/messages`（SSE）が許可リストで検査して Claude へ渡します。AI が求めた計算（シナリオの評価など）はブラウザで行い、中継は計算しません。1 日の費用の上限は Firestore で数えます（API キー・WIF のとき）。資格情報は `AI_CREDENTIAL` で 1 つ選びます（Claude のサブスクリプションの OAuth トークンか API キー（どちらも Secret Manager に入れる）、または Anthropic の WIF（鍵なし））。どの資格情報でも、中継は Claude Agent SDK（Claude Code の CLI を中で動かす）を通して送ります（OAuth トークンのときは費用を数えません）。毎回は要らない手順（テクニカル・提案・IV の統計・定型の質問の読み方）はスキルにして AI が要るときだけ読み、マニュアル・設計書の本文は中継が節ごとに返します。未設定なら AI は無効で、ほかの機能はそのまま使えます。

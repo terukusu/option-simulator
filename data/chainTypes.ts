@@ -25,7 +25,7 @@ export interface ChainSide {
   price: number | null;
   /** 約定時刻（ISO 8601、オフセット付き）。欠けうる */
   price_time: string | null;
-  /** 約定の IV（%。JPX）。欠けうる */
+  /** 約定の IV（%。データ元の値）。欠けうる */
   iv: number | null;
   /** 取引高。欠けうる */
   volume: number | null;
@@ -35,12 +35,12 @@ export interface ChainSide {
   quotation: number | null;
   /** 清算値の日付（YYYY-MM-DD）。任意・欠けうる */
   quotation_date: string | null;
-  /** JPX グリーク（約定のあった行だけ。約定時点の値。原資産 1 単位あたり: δ、Γ は 1 円あたり（小数 4 桁に丸め）、Θ は円 / 暦日、V は円 / IV 1pt。設計 5.6・data/jpxGreeks.ts）。欠けうる */
+  /** データ元のグリーク（約定のあった行だけ。約定時点の値。原資産 1 単位あたり: δ、Γ は 1 円あたり（既定の供給元では小数 4 桁に丸め）、Θ は円 / 暦日、V は円 / IV 1pt。設計 5.6・data/sourceGreeks.ts）。欠けうる */
   delta: number | null;
   gamma: number | null;
   theta: number | null;
   vega: number | null;
-  /** JPX の ATM 表示（参考。判定には使わない）。任意・欠けうる */
+  /** データ元の ATM 表示（参考。判定には使わない）。任意・欠けうる */
   is_atm: boolean | null;
 }
 
@@ -66,7 +66,7 @@ export interface ChainJson {
   schema_version: typeof SCHEMA_VERSION;
   /** スナップショット時刻（ページ時刻。ISO 8601、オフセット付き） */
   snapshot_at: string;
-  /** 実時刻からの遅れ（分。JPX のページは約 15 分。リアルタイムの供給元は 0） */
+  /** 実時刻からの遅れ（分。既定の供給元は約 15 分。リアルタイムの供給元は 0） */
   delayed_minutes: number;
   /** 使える板の判定の結果（7.2） */
   reason: ChainReason;

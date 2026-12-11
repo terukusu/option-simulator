@@ -1,6 +1,6 @@
 # Cloud Run simulator（docs/design.md 8.3）: IAP（Cloud Run への直接設定）の後ろにだけ置く。アプリには認証も回数制限も無い。
 # IAP を外す・allUsers / allAuthenticatedUsers に run.invoker を付ける・invoker_iam_disabled = true にする、のいずれもしない
-# （JPX 由来のデータが公開になり、誰でも optionchan の BigQuery のクエリを回せて課金が増える）。
+# （市場のデータが公開になり、誰でも optionchan の BigQuery のクエリを回せて課金が増える）。
 # SA sa-simulator・データの読み取り・IAP の閲覧許可（roles/iap.httpsResourceAccessor）は infra/bootstrap（所有者が apply）。
 # IAP の OAuth クライアントは optionchan のビューアーと共用（リージョン単位の設定。シークレットを state に入れない）。
 locals {

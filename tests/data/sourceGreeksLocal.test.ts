@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 /**
- * AC7 の手元検証（設計 2.2 AC7・5.6「JPX グリークの単位」。#37）。
+ * AC7 の手元検証（設計 2.2 AC7・5.6「データ元のグリークの単位」。#37）。
  * 実データの dump（fixtures/local/*.json のうち `source: "bigquery"`。gitignore 済み・コミットしない）があれば、
- * 限月ごとに JPX のグリークが新しい足（約定から 5 分以内）で組んだ 2 つの組（売買交互・すべて買い）の
+ * 限月ごとにデータ元のグリークが新しい足（約定から 5 分以内）で組んだ 2 つの組（売買交互・すべて買い）の
  * 合計 Δ・V を閾値（AC7_TOLERANCE）で照合する。dump が無ければスキップ（CI）。
  * 出すのは件数と「差 / 許容差」の最大だけ（価格・グリークの値は出さない）。
  *
@@ -11,16 +11,16 @@
  */
 import { describe, expect, it } from 'vitest';
 import { validateChainJson } from '../../data/chainJson';
-import { ac7Check } from '../../data/jpxGreeks';
 import { buildMarketContext } from '../../data/legs';
 import { normalizeChain } from '../../data/normalize';
+import { ac7Check } from '../../data/sourceGreeks';
 
 const dumps = import.meta.glob('../../fixtures/local/*.json', { eager: true, import: 'default' });
 const names = Object.keys(dumps).filter(
   (n) => (dumps[n] as { source?: unknown } | null)?.source === 'bigquery',
 );
 
-describe.skipIf(names.length === 0)('AC7: 実データの dump で合計 Δ・V が JPX 値と整合', () => {
+describe.skipIf(names.length === 0)('AC7: 実データの dump で合計 Δ・V がデータ元の値と整合', () => {
   let books = 0;
   it.each(names)('%s', (name) => {
     const res = validateChainJson(dumps[name]);

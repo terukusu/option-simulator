@@ -1,6 +1,6 @@
 /**
  * 商品の定義（乗数・呼値）。設計 docs/design.md 3 章・3.1。
- * 確認日: 2026-10-13（JPX の制度概要ページ）。制度が変わったらここだけ直す。
+ * 確認日: 2026-10-13（取引所の公表する商品仕様（制度概要））。制度が変わったらここだけ直す。
  */
 
 export type OptionProduct = 'op_large';
@@ -37,7 +37,7 @@ export const OPTION_TICK_RULE = { threshold: 300, small: 1, large: 5 } as const;
  * ラージ 10 円・ミニ 5 円は制度概要ページで確認、マイクロは要確認（ミニと同じ 5 円を仮置き）。
  */
 export const FUTURE_TICK: Record<FutureProduct, number> = {
-  // 出典: JPX 制度概要ページ（日経225先物・日経225mini）。確認日 2026-10-13
+  // 出典: 取引所の公表する商品仕様（制度概要。日経225先物・日経225mini）。確認日 2026-10-13
   fut_large: 10,
   fut_mini: 5,
   // 要確認（設計 3.1）: マイクロ先物の呼値は一次情報で未確認。ミニと同じ 5 円を仮置き（2026-10-13 時点）

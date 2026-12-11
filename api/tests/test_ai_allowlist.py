@@ -179,8 +179,8 @@ UPDATE_CASES = [
     ("two_in_one_message", lambda: _two_updates(), "messages[2].content[2]", "order"),
     ("unknown_key_in_block", lambda: _block_key(), "messages[2].content[1].<unknown>", "unknown_key"),
     ("missing_context", lambda: _no_ctx(), "messages[2].content[1].context", "missing"),
-    ("jpx_column_in_update", lambda: _jpx_in_update(), "messages[2].content[1].context.expiries[0].rows[0].<unknown>",
-     "unknown_key"),
+    ("source_column_in_update", lambda: _source_column_in_update(),
+     "messages[2].content[1].context.expiries[0].rows[0].<unknown>", "unknown_key"),
     ("free_text_in_update", lambda: _free_in_update(), "messages[2].content[1].context.<unknown>", "unknown_key"),
     ("bad_range_in_update", lambda: _range_in_update(), "messages[2].content[1].context.scenario.days", "range"),
     ("before_tool_result", lambda: _before_tool_result(), "messages[4].content[1]", "order"),
@@ -205,7 +205,7 @@ def _no_ctx():
     return b
 
 
-def _jpx_in_update():
+def _source_column_in_update():
     ctx = ai_context(with_precomputed=False)
     ctx["expiries"][0]["rows"][0]["bid_iv"] = 20.1
     return update_body(ctx)
@@ -297,7 +297,7 @@ CASES = [
     ("snapshot_unknown", _set(("context", "snapshot", "x"), 1), "context.snapshot.<unknown>", "unknown_key"),
     ("expiry_unknown", _set(("context", "expiries", 0, "memo"), "x"), "context.expiries[0].<unknown>", "unknown_key"),
     ("leg_unknown", _set((*LEG0, "note"), "x"), "context.position.legs[0].<unknown>", "unknown_key"),
-    # JPX 由来の列名を板の行に足す
+    # データ元の列名を板の行に足す
     ("row_bid_iv", _set((*ROW0, "bid_iv"), 20.1), "context.expiries[0].rows[0].<unknown>", "unknown_key"),
     ("row_ask_iv", _set((*ROW0, "ask_iv"), 20.1), "context.expiries[0].rows[0].<unknown>", "unknown_key"),
     ("row_delta", _set((*ROW0, "delta"), 0.5), "context.expiries[0].rows[0].<unknown>", "unknown_key"),
@@ -315,7 +315,7 @@ CASES = [
      "format"),
     ("snapshot_naive", _set(("context", "snapshot", "snapshot_at"), "2026-10-13T21:45:00"),
      "context.snapshot.snapshot_at", "format"),
-    ("source_free", _set(("context", "snapshot", "source"), "jpx"), "context.snapshot.source", "enum"),
+    ("source_free", _set(("context", "snapshot", "source"), "vendor_feed"), "context.snapshot.source", "enum"),
     ("qty_float", _set((*LEG0, "qty"), 1.5), "context.position.legs[0].qty", "type"),
     ("qty_big", _set((*LEG0, "qty"), 100_001), "context.position.legs[0].qty", "range"),
     ("leg_side", _set((*LEG0, "side"), "short"), "context.position.legs[0].side", "enum"),

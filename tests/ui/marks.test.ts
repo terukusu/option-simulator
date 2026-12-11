@@ -48,9 +48,9 @@ describe('印', () => {
         if (s.mark === 'extrapolated' || s.mark === 'interpolated') markCount++;
         for (const t of ['call', 'put'] as const) {
           const side = sideMarkLabels(row[t]);
-          expect(side.includes('JPX の IV 欠損')).toBe(s[t].jpxIvMissing);
+          expect(side.includes('データ元の IV 欠損')).toBe(s[t].sourceIvMissing);
           expect(side.includes('気配なし')).toBe(s[t].quote !== 'two_sided');
-          if (s[t].jpxIvMissing) missingCount++;
+          if (s[t].sourceIvMissing) missingCount++;
         }
       });
       expect(unstableKs.size).toBe(unstableCount - before);
