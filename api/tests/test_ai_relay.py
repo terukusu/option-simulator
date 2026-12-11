@@ -119,7 +119,7 @@ def test_tools_sent_from_registry():
     lambda b: b["messages"].extend([{"role": "assistant", "content": [
         {"type": "tool_use", "id": "t1", "name": "INJECT_zz9", "input": {}}]},
         {"role": "user", "content": [{"type": "text", "text": "x"}]}]),
-], ids=["jpx_column", "unknown_key", "system", "role", "block_type", "unknown_tool"])
+], ids=["source_column", "unknown_key", "system", "role", "block_type", "unknown_tool"])
 def test_rejects_without_upstream_call(capsys, mutate):
     client, gw, store, _ = ai_app()
     body = ai_body()

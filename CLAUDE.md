@@ -1,6 +1,6 @@
 # option-simulator
 
-日経225オプションの **建てる前の戦略検討** に使う損益シミュレーター。データは optionchan（JPX のページから毎分取り込んだ板を BigQuery に蓄積するツール）の最新スナップショットを使う。設計は `docs/design.md`（0 章の決定・13 章の決定事項 / 判断待ち / optionchan への依頼が正）。
+日経225オプションの **建てる前の戦略検討** に使う損益シミュレーター。データは optionchan（毎分取り込んだ板を BigQuery に蓄積するツール。既定の供給元で、所定のフォーマットの板ならほかの供給元でも動く）の最新スナップショットを使う。設計は `docs/design.md`（0 章の決定・13 章の決定事項 / 判断待ち / optionchan への依頼が正）。
 
 ## 作り
 
@@ -39,8 +39,9 @@
 **置かないもの**（コミットにも Issue / PR 本文にも入れない）:
 
 - 特定の利用者の値（GCP プロジェクト ID・プロジェクト番号、GitHub のオーナー名・リポジトリ名、バケット名、メールアドレス、ホームディレクトリのパス）。コード・設定は変数で受け取り、docs の例は `<PROJECT_ID>`・`$P`・`<OWNER>/<REPO>` などのプレースホルダにする。例外は `LICENSE` の著作権表示の 1 行だけ（MIT の著作権者。オーナーが決めた名前で、消さない。ほかの所には書かない。`.github/scripts/repo-values-check.sh` もこの行だけを除く）
+- 特定のデータの取得元（取引所など）の名前（資料・コード・画面・Issue / PR 本文・コミットメッセージに書かない。板の形は `docs/data-sources.md` の契約で語る）
 - アクセストークン、OAuth クライアントのシークレット、サービスアカウント鍵、署名付き URL
-- **JPX 由来の実データ**（板の dump など）。テストは Black-76 から生成した合成の板を使う。実データの dump は `fixtures/local/`（gitignore）に置き、件数・割合などの要約だけを Issue / PR に書く
+- **市場の実データ**（取引所・データ提供元から得た板の dump・実際の価格など）。テストは Black-76 から生成した合成の板を使う。実データの dump は `fixtures/local/`（gitignore）に置き、件数・割合などの要約だけを Issue / PR に書く
 - `.claude/settings.local.json`、作業用ファイル（`.claude/handoff/`、`.claude/worktrees/`、一時ディレクトリ）
 
 コマンドでは、プロジェクトを `gcloud config get-value project` か環境変数 `GCP_PROJECT_ID`、リポジトリを `gh repo view --json nameWithOwner -q .nameWithOwner` で取る。

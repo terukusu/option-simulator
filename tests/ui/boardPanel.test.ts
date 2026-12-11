@@ -81,7 +81,7 @@ describe('K のポップオーバー・title の理論価格（#264）', () => {
           expect(line?.note?.includes('外挿')).toBe(f.extrapolated);
         }
       });
-      // 印の全文: 行の印（IV 不安定・補間 / 外挿）と、種別ごとの気配なし・JPX の IV 欠損
+      // 印の全文: 行の印（IV 不安定・補間 / 外挿）と、種別ごとの気配なし・データ元の IV 欠損
       const want = [
         ...rowMarkLabels(r),
         ...order.flatMap((type) => sideMarkLabels(r[type]).map((m) => `${type} ${m}`)),
@@ -232,7 +232,7 @@ describe('AC-3(a) 印の短い形と全文', () => {
     );
   });
 
-  it('セルの印（気配なし・JPX の IV 欠損）は sideMarkLabels と同じ文言', () => {
+  it('セルの印（気配なし・データ元の IV 欠損）は sideMarkLabels と同じ文言', () => {
     const seen = new Set<string>();
     for (const r of rows) {
       const t = texts.get(r.k);
@@ -243,7 +243,7 @@ describe('AC-3(a) 印の短い形と全文', () => {
         for (const x of t[type].marks) seen.add(`${x.kind}:${x.short}:${x.full}`);
       }
     }
-    expect(seen).toEqual(new Set(['noQuote:—:気配なし', 'ivMissing:—/—:JPX の IV 欠損']));
+    expect(seen).toEqual(new Set(['noQuote:—:気配なし', 'ivMissing:—/—:データ元の IV 欠損']));
   });
 
   it('ⓘ は bid / ask の 1 文、印の凡例は脚注（#276）', () => {

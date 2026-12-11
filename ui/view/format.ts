@@ -61,7 +61,7 @@ export function fmtIv(v: number | null | undefined): string {
   return fmtNum(v * 100, 1);
 }
 
-/** JPX の IV（すでに %）→ 小数 1 桁。 */
+/** データ元の IV（すでに %）→ 小数 1 桁。 */
 export function fmtIvPct(v: number | null | undefined): string {
   return fmtNum(v, 1);
 }

@@ -62,7 +62,7 @@ variable "simulator_iap_members" {
   type        = list(string)
 
   validation {
-    # allUsers / allAuthenticatedUsers / domain: は不可（JPX 由来のデータを公開しない。誰でも BigQuery の課金を発生させられる状態にしない）
+    # allUsers / allAuthenticatedUsers / domain: は不可（市場のデータを公開しない。誰でも BigQuery の課金を発生させられる状態にしない）
     condition     = alltrue([for m in var.simulator_iap_members : can(regex("^(user|group):[^\\s@]+@[^\\s@]+$", m))])
     error_message = "simulator_iap_members の各要素は user:<メール> か group:<メール>（domain: / allUsers / allAuthenticatedUsers は不可）。"
   }

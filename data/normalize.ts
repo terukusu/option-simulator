@@ -62,10 +62,10 @@ export interface SideInfo {
   bidIv: number | null;
   askIv: number | null;
   /**
-   * 気配はあるのに JPX の bid_iv / ask_iv が両方とも無い（表示用の印。model/ は価格から IV を求める）。
+   * 気配はあるのにデータ元の bid_iv / ask_iv が両方とも無い（表示用の印。model/ は価格から IV を求める）。
    * 板が気配の IV を持たない供給元のとき（`Chain.quoteIvProvided` = false）は付けない
    */
-  jpxIvMissing: boolean;
+  sourceIvMissing: boolean;
 }
 
 /** 行使価格ごとの正規化結果（スマイル・印）。 */
@@ -130,7 +130,7 @@ export interface Chain {
   source: string | null;
   /**
    * 板が気配の IV（`bid_iv` / `ask_iv`）を持つか（どこか 1 つでも非 null）。持たない供給元の板（docs/data-sources.md）では
-   * 「JPX の IV 欠損」の印を出さず、板の IV 列は気配の価格から求める（#154）
+   * 「データ元の IV 欠損」の印を出さず、板の IV 列は気配の価格から求める（#154）
    */
   quoteIvProvided: boolean;
   r: number;
@@ -190,7 +190,7 @@ function sideInfo(
     mid: midOf(q),
     bidIv: fallback ? ivPctOf(type, s.bid, k, fallback) : s.bid_iv,
     askIv: fallback ? ivPctOf(type, s.ask, k, fallback) : s.ask_iv,
-    jpxIvMissing: !fallback && quote !== 'none' && s.bid_iv === null && s.ask_iv === null,
+    sourceIvMissing: !fallback && quote !== 'none' && s.bid_iv === null && s.ask_iv === null,
   };
 }
 

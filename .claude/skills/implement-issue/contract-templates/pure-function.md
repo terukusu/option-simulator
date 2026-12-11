@@ -51,7 +51,7 @@ DOM・通信（`fetch`）・現在時刻（`Date.now()` / `new Date()`）・乱�
 
 ## 観察可能な AC への落とし方
 
-契約 1 行 → vitest 1 本 → AC 1 行、の対応を保つ。入力は **架空の値か合成の板**（`tests/support/synthChain.ts`）を使い、JPX 由来の実データは使わない。
+契約 1 行 → vitest 1 本 → AC 1 行、の対応を保つ。入力は **架空の値か合成の板**（`tests/support/synthChain.ts`）を使い、市場の実データは使わない。
 
 | 契約 | 観察可能な AC |
 |---|---|

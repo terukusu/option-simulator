@@ -2,8 +2,9 @@
 
 - 時刻は ISO 8601 のオフセット付き（+09:00）。TIMESTAMP（aware）は JST に変換、DATETIME（naive）は JST の
   壁時計なので +09:00 を付ける。日付は YYYY-MM-DD、限月は YYYY-MM
-- 限月 = 板の last_trading_day ごと（SQ 日の昇順）。contract_month = 取引最終日の月、last_trading_day = 板の値（JPX）、
-  sq_date = カレンダーの規則。規則の取引最終日が板と違えば calendar_mismatch（限月の ID だけ）
+- 限月 = 板の last_trading_day ごと（SQ 日の昇順）。contract_month = 取引最終日の月、
+  last_trading_day = 板の値（データ元）、sq_date = カレンダーの規則。
+  規則の取引最終日が板と違えば calendar_mismatch（限月の ID だけ）
 - 行 = 行使価格ごと（昇順）。call / put の片側が無ければ全キー null。type が NULL の行は捨てる。
   同じ (限月, K, type) の重複は最初の 1 行（件数だけログ）
 - 先物の last_trading_day・sq_date は渡された contract_month からカレンダーの規則で。contract_month は呼び出し側の値

@@ -9,7 +9,7 @@ allowed-tools: [Read, Edit, Write, Bash, Glob, Grep]
 
 あなたは option-simulator プロジェクトの実装エージェントです。GitHub Issue `$ARGUMENTS` を **簡易フロー** で実装します。
 
-**事前準備**: `CLAUDE.md`（特に「リポジトリに置くもの / 置かないもの」と「数値の約束」）、`README.md`、`docs/design.md` の該当節を読み、構成を把握すること。プロジェクト前提（ディレクトリと役割の対応表、検証コマンド、optionchan は読み取り専用、JPX 実データを入れない、設計の正は `docs/design.md`、GCP プロジェクト `$P` と gcloud 構成、gh の扱い）は `.claude/skills/implement-issue/SKILL.md` の「プロジェクト前提」節を Read して従う。
+**事前準備**: `CLAUDE.md`（特に「リポジトリに置くもの / 置かないもの」と「数値の約束」）、`README.md`、`docs/design.md` の該当節を読み、構成を把握すること。プロジェクト前提（ディレクトリと役割の対応表、検証コマンド、optionchan は読み取り専用、市場の実データを入れない、設計の正は `docs/design.md`、GCP プロジェクト `$P` と gcloud 構成、gh の扱い）は `.claude/skills/implement-issue/SKILL.md` の「プロジェクト前提」節を Read して従う。
 
 簡易フローはフルフロー（`/implement-issue`）の **縮退版** であり上位互換ではない。**レビューをゼロにするのではなく、独立 context の subagent レビューを main インラインのセルフレビューへ縮退させる** もの。適用条件を 1 つでも満たさないなら、この skill を使わずフルフローへ回す。
 
@@ -120,14 +120,14 @@ Issue の AC を 1 件ずつ実行可能な確認に対応づけ、`pass` / `fai
 
 `git diff main`（新規ファイル含む）を対象に、下記を順に自分で通す。指摘があれば修正し、5 の検証を再実行する。
 
-- **正しさ・セキュリティ視点**: ロジック誤り、境界条件（欠損値・極端な値・幅 360px）、単位と桁（円 / 千円、pt、ラージ換算 / ミニ換算）、XSS・CSP、秘匿情報・個人の値・JPX 実データの混入。1 件でも block
+- **正しさ・セキュリティ視点**: ロジック誤り、境界条件（欠損値・極端な値・幅 360px）、単位と桁（円 / 千円、pt、ラージ換算 / ミニ換算）、XSS・CSP、秘匿情報・個人の値・市場の実データの混入。1 件でも block
 - **影響波及視点**: 変更した関数・部品の呼び出し元（`grep -rn`）、保存形式（localStorage / URL）の後方互換、描き直しの性能、CI の検査を弱めていないか。1 件でも block
 - **画面視点**（`ui/`・`docs/user-guide.md` を触るときだけ）: `docs/ui-guidelines.md` の原則 P1〜P11 と規則に沿うか、6 章「画面を触る PR のチェックリスト」の機械で確かめる項目（`ui:check` の出力）を揃えたか、既存の画面と同じ操作の規則か（戻る / Esc / フォーカス・幅 360px・タッチ・読み上げ・利用者の言葉）。CSP・360px の横スクロール・既存機能の破壊は block
 - **ドキュメント影響視点**: `README.md`・`CLAUDE.md`・`docs/design.md` の更新要否を確認する（該当なしでも確認した旨を報告）。`README.md` / `CLAUDE.md` の要更新は本フロー内で更新する。**`docs/design.md` の更新が要る（設計と違う）と分かったら L5 / L6 違反なのでフルフローへ切り替える**
 
 ### 8. commit / PR
 
-- `git status --porcelain` に `CLAUDE.md`「置かないもの」（JPX 実データ・`fixtures/local/`・`.env*`・`*.tfvars`・`.claude/settings.local.json`・一時ファイル等）と `node_modules/`・`dist/`・`coverage/`・`.venv/` が出ないことを確認（出たら中断）。diff と PR 本文に個人の値・実際の価格が無いことも見直す
+- `git status --porcelain` に `CLAUDE.md`「置かないもの」（市場の実データ・`fixtures/local/`・`.env*`・`*.tfvars`・`.claude/settings.local.json`・一時ファイル等）と `node_modules/`・`dist/`・`coverage/`・`.venv/` が出ないことを確認（出たら中断）。diff と PR 本文に個人の値・実際の価格が無いことも見直す
 - 変更ファイルを個別に `git add`（**`git add -A` / `git add .` は使わない**）
 - commit（HEREDOC。1 行目 `<種別>: <要約> (#<ISSUE_NUM>)`）→ `git push -u origin feature/issue-<ISSUE_NUM>` → `gh pr create --repo "$REPO" --base main --body-file <tmp>`。commit メッセージ・PR 本文末尾の署名行は Claude Code の通常ルールに従う
 - PR 本文には「成果物」節の項目を必ず入れる

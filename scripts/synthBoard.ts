@@ -1,5 +1,5 @@
 /**
- * 合成の板 JSON（開発の既定・テストの固定の板）を作る。値はすべて架空（JPX の実データは使わない）。
+ * 合成の板 JSON（開発の既定・テストの固定の板）を作る。値はすべて架空（市場の実データは使わない）。
  *
  * Black-76 + SVI のスマイルから理論価格を作り、呼値で丸めて bid / ask を付ける（tests/support/synthChain.ts）。
  * そこに実データの「形」（設計 4 章・付録 A）を真似た欠損を足す:
@@ -7,7 +7,7 @@
  * - ファー OTM の翼（put は両限月とも −55% まで。call は 1 限月 +33%、2 限月 +30% まで）
  * - 片側気配・気配なし（2 限月の 40% 超の put。両側の行もスプレッドが広い）、
  *   call の翼は上場を絞る（20〜30% は数本で両側、1 限月の 30% 超は ask だけ 1 本。付録 A.2）、気配の無い行
- * - JPX の IV（bid_iv / ask_iv）が欠けた行、約定（price・iv・JPX グリーク）は一部の行だけ
+ * - データ元の IV（bid_iv / ask_iv）が欠けた行、約定（price・iv・データ元のグリーク）は一部の行だけ
  * - 不安定な行: ask ≤ 5 円は翼に自然に出る。IV の分解能の帯 > 5pt は 1 限月の 52% 超の put を
  *   ask 1 円にして意図的に入れる（AC16）
  *
@@ -43,7 +43,7 @@ export interface MonthSpec {
   atmSpreadTicks?: [number, number];
   /** 気配なしにする行（F からの比 K/F に最も近い行使価格） */
   dropAt?: number[];
-  /** JPX の bid_iv / ask_iv を欠かす行（気配はある。OTM 側だけ） */
+  /** データ元の bid_iv / ask_iv を欠かす行（気配はある。OTM 側だけ） */
   ivMissingAt?: number[];
   /**
    * put の OTM 度がこれを超える行は ask 1 円・bid なし（AC16 の「IV の分解能の帯 > 5pt」の行。
@@ -346,8 +346,8 @@ function makeSide(c: SideContext): ChainSide {
     positions: oi,
     quotation: c.quotationDate === null ? null : Math.max(roundOptionPrice(theo), 1),
     quotation_date: c.quotationDate,
-    // JPX グリークと同じ単位（原資産 1 単位あたり。設計 5.6「JPX グリークの単位」）: Black-76 の δ・Γ（1 円あたり）・Θ（円 / 暦日）・V（円 / IV 1pt）。
-    // JPX と違い Γ を小数 4 桁に丸めず、約定の IV ではなく生成の IV・スナップショット時刻の F で付ける（架空）
+    // データ元のグリークと同じ単位（原資産 1 単位あたり。設計 5.6「データ元のグリークの単位」）: Black-76 の δ・Γ（1 円あたり）・Θ（円 / 暦日）・V（円 / IV 1pt）。
+    // データ元と違い Γ を小数 4 桁に丸めず、約定の IV ではなく生成の IV・スナップショット時刻の F で付ける（架空）
     delta: greeks ? round(greeks.delta, 4) : null,
     gamma: greeks ? round(greeks.gamma, 8) : null,
     theta: greeks ? round(greeks.theta / 365, 4) : null,
@@ -572,7 +572,7 @@ export function buildLaterChainJson(days = 3): ChainJson {
 }
 
 /**
- * 気配だけの供給元で欠けうる側の項目（docs/data-sources.md 2 章。#154・#272）: 気配の IV・約定・約定 IV・JPX グリーク・
+ * 気配だけの供給元で欠けうる側の項目（docs/data-sources.md 2 章。#154・#272）: 気配の IV・約定・約定 IV・データ元のグリーク・
  * 取引高・建玉・清算値・ATM の表示
  */
 export const QUOTES_ONLY_NULL_KEYS = [

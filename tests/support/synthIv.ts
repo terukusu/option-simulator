@@ -56,7 +56,7 @@ export interface SynthCmMonthOptions {
 }
 
 /**
- * Black-76（r = 0）+ SVI のスマイルから作った架空の限月（JPX の bid_iv / ask_iv の代わりに真の IV ∓ ivHalf を入れる）。
+ * Black-76（r = 0）+ SVI のスマイルから作った架空の限月（データ元の bid_iv / ask_iv の代わりに真の IV ∓ ivHalf を入れる）。
  * r = 0 なので C − P + K = F、mid IV = 真の IV（%）
  */
 export function synthCmMonth(o: SynthCmMonthOptions): {

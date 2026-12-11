@@ -17,7 +17,7 @@ allowed-tools: [Read, Edit, Write, Bash, Glob, Grep, Agent, TaskCreate, TaskUpda
 - **本番を変更する操作はユーザーの明示承認を得てから実行する**: `terraform apply`（`infra/bootstrap` / `infra/prod`）、`gcloud run deploy` / `gcloud run services update` / `update-traffic`、IAM・IAP の設定変更、Artifact Registry への push、デプロイ系ワークフローの `gh workflow run`、GitHub の repository variables / secrets / Environment / ブランチ保護の変更。計画承認や PR マージ承認はデプロイ承認を兼ねない。GitHub Environment `prod` のデプロイ承認はユーザー自身が行う（スキルが代わりに承認しない）
 - **データ元の optionchan は読み取り専用**。optionchan の BigQuery データセット・テーブル関数・IAM に書き込む操作（DML / DDL / `bq load` / `bq update` / IAM 変更）は、承認があっても本スキルでは行わない。optionchan 側の変更が要るなら optionchan のリポジトリに Issue で依頼する（「プロジェクト前提」参照）
 - BigQuery の読み取り（`bq query` の SELECT・`--dry_run`、`bq show`、`bq ls`）・`gcloud ... describe / list`・`gcloud logging read`・`terraform plan` は承認なしで実行してよい。ただし BigQuery は optionchan のプロジェクトのクエリ量上限（`docs/design.md` 7.3）を共有しているので、**先に `--dry_run` でスキャン量を見て**、`--maximum_bytes_billed=536870912`（512 MiB）を付け、`option_price` 系はパーティション列 `created_at` で期間を絞る
-- **JPX 由来の実データ（板の dump・実際の価格）をコミット・fixture・Issue / PR 本文に入れない**。テストは合成の板、本文・テストの価格例は架空の値
+- **市場の実データ（取引所・データ提供元から得た板の dump・実際の価格）をコミット・fixture・Issue / PR 本文に入れない**。テストは合成の板、本文・テストの価格例は架空の値
 
 ## フルフローと簡易フローの使い分け
 
@@ -90,7 +90,7 @@ allowed-tools: [Read, Edit, Write, Bash, Glob, Grep, Agent, TaskCreate, TaskUpda
 ## 制約 (絶対遵守)
 - 本番を変更するコマンド (terraform apply / gcloud run deploy・services update・update-traffic / IAM・IAP の変更 / Artifact Registry への push / デプロイ系の gh workflow run / GitHub の variables・secrets・Environment・ブランチ保護の変更) を実行しない。読み取り (describe / list / gcloud logging read / terraform fmt・validate・plan) のみ可
 - optionchan の BigQuery は読み取り専用。書き込み (DML / DDL / bq load / bq update / IAM) は一切しない。bq query は先に --dry_run でスキャン量を確認し、--maximum_bytes_billed=536870912 を付け、option_price 系は created_at で期間を絞る
-- JPX 由来の実データ (板の dump・実際の価格) をコミット・fixture・Issue / PR 本文・handoff に書かない。実データの dump は fixtures/local/ (gitignore) にだけ置き、件数・割合などの要約だけを記録する。テストは合成の板、価格例は架空の値。JPX のサイトにはアクセスしない
+- 市場の実データ (取引所・データ提供元から得た板の dump・実際の価格) をコミット・fixture・Issue / PR 本文・handoff に書かない。実データの dump は fixtures/local/ (gitignore) にだけ置き、件数・割合などの要約だけを記録する。テストは合成の板、価格例は架空の値。取引所・データ提供元のサイトにはアクセスしない
 - OAuth クライアントのシークレット、アクセストークン、サービスアカウント鍵、署名付き URL、IAP のユーザーメール、環境変数の実値を表示・記録しない (名前のみ参照可)
 - リポジトリは汎用 (誰でも clone して使う)。CLAUDE.md「リポジトリに置くもの / 置かないもの」に反するファイル・記述 (GCP プロジェクト ID・番号、オーナー名・リポジトリ名、Cloud Run の URL、メール、ホームディレクトリのパス) を成果物に含めない
 - 設計の正は docs/design.md。設計と違う実装をするなら、その旨を handoff に書く (黙って逸脱しない)。13.2 の「オーナー判断が要るもの」を自分で決めない
@@ -106,7 +106,7 @@ allowed-tools: [Read, Edit, Write, Bash, Glob, Grep, Agent, TaskCreate, TaskUpda
 
 block とするのは次の 4 類型のみ。改善提案・好みは block にせず指摘として記録する:
 
-1. **脆弱性 / 秘匿情報**: XSS（板・入力値を `innerHTML` 等で DOM に入れる）、CSP 違反（インライン script / style 属性 / 外部 URL）、IAP のバイパス（`allUsers` への `run.invoker`、ingress の緩和）、SQL インジェクション（BigQuery クエリへの未検証値の文字列埋め込み。クエリパラメータを使う）、入力値や BigQuery の例外本文の応答・ログへの反射、秘匿情報・IAP のメール・個人の値・JPX 実データの露出やコミット
+1. **脆弱性 / 秘匿情報**: XSS（板・入力値を `innerHTML` 等で DOM に入れる）、CSP 違反（インライン script / style 属性 / 外部 URL）、IAP のバイパス（`allUsers` への `run.invoker`、ingress の緩和）、SQL インジェクション（BigQuery クエリへの未検証値の文字列埋め込み。クエリパラメータを使う）、入力値や BigQuery の例外本文の応答・ログへの反射、秘匿情報・IAP のメール・個人の値・市場の実データの露出やコミット
 2. **数値の誤り / データ元への悪影響**: 価格モデルの誤り（文献値との不一致、PCP・単調性・凸性の破れ、極限での NaN）、単位の誤り（乗数、グリークの単位、円 / 千円、IV の pt と小数）、optionchan への書き込み、クエリ量上限を食う変更（`MAX_BYTES_BILLED` やパーティション条件の欠落、自動ポーリング、キャッシュ・single-flight の欠落）
 3. **実装漏れ / 不整合**: AC・計画に対する欠落、`docs/design.md` との不一致を設計書に反映していない、反証不能な AC、テストを通すために期待値・許容誤差を緩めた
 4. **既存機能の破壊**: `/api/chain` の JSON の後方互換破壊、`file` アダプタの JSON 形式の破壊、保存（localStorage / URL）の形式の破壊、性能目標（描き直し 16 ms）の悪化、幅 360px での横スクロール、CI の検査の削除・弱化
@@ -186,7 +186,7 @@ block とするのは次の 4 類型のみ。改善提案・好みは block に�
    - `api/` のエンドポイントを新規追加・挙動変更する（縦切り 2 以降）→ `api-endpoint.md`
 7. **計画の 3 視点（画面を触るなら 4 視点）セルフレビュー**（block 基準は上記）:
    - **数値・データ視点**: 価格モデルの正しさと検証方法（文献値・性質テスト・合成板）、単位（「数値の約束」と `docs/design.md` 5.6）、エッジケース、optionchan の契約とクエリ費用、性能目標、デプロイ順序とロールバック可能性
-   - **セキュリティ視点**: XSS・CSP、IAP、クエリへの値埋め込み、秘匿情報・IAP のメールの扱い、JPX 実データ・個人の値の混入
+   - **セキュリティ視点**: XSS・CSP、IAP、クエリへの値埋め込み、秘匿情報・IAP のメールの扱い、市場の実データ・個人の値の混入
    - **スコープ・分解視点**: AC との対応漏れ、スコープ外の作業、over-engineering、設計書との整合、責務の分離（計算は `model/` の純関数に置き、DOM・通信と混ぜない。テスト容易性に直結する）
    - **画面視点**（`ui/`・`docs/user-guide.md` を触る計画のときだけ）: `docs/ui-guidelines.md` の原則 P1〜P11 と規則に沿うか（操作はどこでも同じ規則・戻るで迷わない・どの幅でも崩れない・指 / キー / 読み上げ・利用者の言葉など）、6 章「画面を触る PR のチェックリスト」の機械で確かめる項目（`ui:check` のどの実行を流すか）を検証計画に入れたか、4.3 の「標準と違う判断」・7 章の決定と食い違わないか。ガイドラインから外れる設計にするなら理由を計画に書く
 8. handoff `$HANDOFF_DIR/phase-2.md` を書く（必須セクション: 共通 3 つ + `## 変更対象ファイル` + `## デプロイ対象`）
@@ -247,7 +247,7 @@ block とするのは次の 4 類型のみ。改善提案・好みは block に�
 1. 共通プロローグ
 2. 入力: `git diff main` と新規ファイル、`$HANDOFF_DIR/phase-3.md`、Issue 本文の AC、（画面を触るとき）`docs/ui-guidelines.md`、main が `sed -n '/^## 変更対象ファイル/,/^## /p' "$HANDOFF_DIR/phase-2.md"` で抽出した変更対象ファイル一覧、`docs/design.md` の該当節
 3. **3 視点（画面を触るなら 4 視点）の順次セルフレビュー**（block 基準は上記）:
-   - **正しさ・セキュリティ視点**: ロジック・数式の誤り（設計書の式と突き合わせる）、境界条件（T → 0、SQ 日・取引最終日の時刻、ファー OTM、気配・IV の欠損、限月交代、JST / UTC、夜間）、単位（乗数・グリーク・円 / 千円・pt）、例外時の挙動、XSS・CSP、クエリへの値埋め込み、秘匿情報・IAP のメール・JPX 実データの扱い
+   - **正しさ・セキュリティ視点**: ロジック・数式の誤り（設計書の式と突き合わせる）、境界条件（T → 0、SQ 日・取引最終日の時刻、ファー OTM、気配・IV の欠損、限月交代、JST / UTC、夜間）、単位（乗数・グリーク・円 / 千円・pt）、例外時の挙動、XSS・CSP、クエリへの値埋め込み、秘匿情報・IAP のメール・市場の実データの扱い
    - **運用・性能視点**: 性能目標（描き直し 16 ms、板 322 行）、BigQuery のスキャン量とクエリ量上限（`MAX_BYTES_BILLED`・キャッシュキー `snapshot_at`・single-flight・ポーリングなし）、optionchan の契約の範囲内か（テーブル関数 4 本と 4.1 の列だけ）、`/api/chain` と保存形式の後方互換、幅 360px、構造化ログ（個人情報を出さない）、依存のバージョン固定と `package-lock.json`
    - **計画整合視点**: 変更対象ファイル一覧と diff の突合（計画外の変更・計画された変更の欠落）、AC 検証結果の妥当性、テストの質（文献値の出典、性質テストの範囲、合成板での回復、期待値を緩めていないか、実データを使っていないか）、`docs/design.md` / `README.md` / `CLAUDE.md` との整合
    - **画面視点**（diff が `ui/`・`docs/user-guide.md` を触るときだけ）: `docs/ui-guidelines.md` の原則 P1〜P11 と規則、6 章のチェックリスト（機械で確かめる項目は `ui:check` の出力が handoff にあるか・目で確かめる項目）、4.3・7 章の決定との食い違い。既存の画面と規則がずれる所（同じ操作が場所で違う・戻る / Esc / フォーカスの戻り先・幅 360px・タッチの的の大きさ・読み上げの名前・内輪の言葉）を探す。block 類型（CSP・360px の横スクロール・既存機能の破壊など）に当たるものは block、それ以外は指摘として記録する
@@ -262,7 +262,7 @@ block とするのは次の 4 類型のみ。改善提案・好みは block に�
 ## Phase 5: PR（main 直実行）
 
 1. `$HANDOFF_DIR/phase-3.md` と `phase-4.md` を読む
-2. `git status --porcelain` を確認し、**`CLAUDE.md`「置かないもの」（JPX 実データ・`fixtures/local/`・`.env*`・`*.tfvars`・`*.tfstate`・`.claude/settings.local.json`・handoff・一時ファイル等）と `node_modules/`・`dist/`・`coverage/`・`.venv/`・`.terraform/` が含まれないこと**を確認する（含まれていたら中断）。diff と PR 本文に個人の値（プロジェクト ID・番号、オーナー名・リポジトリ名、Cloud Run の URL、メール、ホームディレクトリのパス）や実際の価格が無いことも見直す
+2. `git status --porcelain` を確認し、**`CLAUDE.md`「置かないもの」（市場の実データ・`fixtures/local/`・`.env*`・`*.tfvars`・`*.tfstate`・`.claude/settings.local.json`・handoff・一時ファイル等）と `node_modules/`・`dist/`・`coverage/`・`.venv/`・`.terraform/` が含まれないこと**を確認する（含まれていたら中断）。diff と PR 本文に個人の値（プロジェクト ID・番号、オーナー名・リポジトリ名、Cloud Run の URL、メール、ホームディレクトリのパス）や実際の価格が無いことも見直す
 3. 変更ファイルを個別に `git add` する（**`git add -A` / `git add .` は使わない**）
 4. commit（HEREDOC でメッセージを渡す。1 行目は `<種別>: <要約> (#<ISSUE_NUM>)`、日本語可）。末尾の署名行は Claude Code の通常ルールに従う
 5. `git push -u origin feature/issue-<ISSUE_NUM>`

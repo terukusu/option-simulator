@@ -5,7 +5,7 @@ system・tools・max_tokens などは 400）。topic は [AI に聞く]（#136�
 決まった一覧）で、ログ ai_request に出すだけ（Anthropic には送らない）。
 context に自由な文字列は無い（列挙・日付・時刻の形だけ）。例外は利用者が設定に書いた自分の前提 profile.text
 （#156。MAX_PROFILE_TEXT 字まで。利用者自身の文で、発言の text と同じ扱い。ログには字数だけ）。
-板の行に JPX のグリーク・bid_iv / ask_iv・数量・建玉・出来高は
+板の行にデータ元のグリーク・bid_iv / ask_iv・数量・建玉・出来高は
 無い（許可リストに無いので 400）。IV は simulator の IV（%）。
 
 送る本文は検査済みの値から作り直す: context は sort_keys の JSON（決定的）にして最初の user の先頭の text block に置き、

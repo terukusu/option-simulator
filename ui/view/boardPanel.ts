@@ -79,7 +79,7 @@ const ROW_MARK_KIND: Readonly<Record<string, BoardMarkKind>> = {
 };
 const SIDE_MARK_KIND: Readonly<Record<string, BoardMarkKind>> = {
   気配なし: 'noQuote',
-  'JPX の IV 欠損': 'ivMissing',
+  'データ元の IV 欠損': 'ivMissing',
 };
 
 const mark = (kind: BoardMarkKind, full: string): BoardMark => ({
@@ -91,7 +91,7 @@ const mark = (kind: BoardMarkKind, full: string): BoardMark => ({
 export interface BoardSideText {
   bid: string;
   ask: string;
-  /** `bid の IV/ask の IV`（JPX の IV。1 桁・% なし） */
+  /** `bid の IV/ask の IV`（データ元の IV。1 桁・% なし） */
   iv: string;
   /** スマイルの IV での Δ（2 桁） */
   delta: string;
@@ -282,7 +282,7 @@ export interface BoardKPop {
   /** 見出し（`理論価格（周りの行から）`） */
   head: string;
   lines: BoardKPopLine[];
-  /** 印の全文（IV 不安定・補間 / 外挿・call / put の気配なし・JPX の IV 欠損）。無ければ空。1 つずつ途中で折らない */
+  /** 印の全文（IV 不安定・補間 / 外挿・call / put の気配なし・データ元の IV 欠損）。無ければ空。1 つずつ途中で折らない */
   marks: string[];
 }
 
