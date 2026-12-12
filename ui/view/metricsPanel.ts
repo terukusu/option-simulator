@@ -199,6 +199,7 @@ export const JSCC_REASON_TEXT: Record<JsccReason, string> = {
   poor_fit: 'JSCC 推定の誤差が大きい限月がある',
   no_recent: '直近 10 営業日に使える JSCC のデータが無い',
   none: '証拠金のかかる足が無い',
+  no_board: '板が無い（F・評価時刻は手入力）',
 };
 /** テールの証拠金の表の見出し（出どころ = JSCC 推定 / 概算 は表の上の注記。#387） */
 export const MARGIN_TAIL_TITLE = '証拠金（指定日 + シナリオ）';

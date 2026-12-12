@@ -550,3 +550,70 @@ describe('資金を共有の URL・作業の保存に載せない（#131 AC15）
     }
   });
 });
+
+describe('板が無いときの市場（#411 ui.manual_market）', () => {
+  // 架空の値（F 38,000・評価時刻 2026-12-14 10:30 JST）
+  const MARKET = { forward: 38_000, evalTime: Date.parse('2026-12-14T10:30:00+09:00') };
+  const noBoard = () =>
+    run(
+      initialState,
+      { type: 'setManualMarket', market: MARKET },
+      {
+        type: 'addManualLeg',
+        input: {
+          product: 'op_large',
+          expiry: '2027-03',
+          type: 'put',
+          k: 36_000,
+          side: 'sell',
+          qty: 1,
+          entry: 150,
+        },
+      },
+    );
+
+  it('manual_market の無い今までの保存（tests/ui/saved の既存の fixture）を読める・書き直すと manual_market を足さない', async () => {
+    const r = shared(await readShareHash(FIXTURE_HASH));
+    expect('manualMarket' in r).toBe(false);
+    expect('manualMarket' in shareOpenAction(r, 'replace')).toBe(false);
+    // 開いて作った URL にも足さない
+    const opened = reduce(initialState, shareOpenAction(r, 'replace'));
+    expect(opened.manualMarket).toBeNull();
+    expect(JSON.stringify(toSaved(opened, NOW))).not.toContain('manual_market');
+  });
+
+  it('manual_market つきの保存・URL を往復できる（F・評価時刻・IV 空欄の足）', async () => {
+    const s = noBoard();
+    const m = made(await encodeShareUrl(toSaved(s, NOW), 'A', BASE));
+    const r = shared(await readShareHash(hashOf(m.url)));
+    expect(r.manualMarket).toEqual(MARKET);
+    expect(r.legs).toEqual(s.legs.map(({ id: _id, ...rest }) => rest));
+    expect(r.legs[0]?.leg.kind === 'option' && 'iv' in r.legs[0].leg).toBe(false);
+    // 板が無い受け手は URL の市場を使う
+    const a = shareOpenAction(r, 'replace');
+    const got = reduce(initialState, a);
+    expect(got.manualMarket).toEqual(MARKET);
+    expect(got.legs[0]?.optionMarket?.market.forward).toBe(38_000);
+    // 板がある受け手は使わない（今の値のまま）
+    const loaded = reduce(initialState, { type: 'loaded', chain, label: 'API' });
+    const withBoard = reduce(loaded, a);
+    expect(withBoard.manualMarket).toBeNull();
+    expect(withBoard.legs[0]?.optionMarket?.market.forward).toBe(chain.future.price);
+    const tabbed = reduce(withBoard, shareOpenAction(r, 'newTab'));
+    expect(tabbed.manualMarket).toBeNull();
+  });
+
+  it('不正な manual_market（F ≤ 0・数でない・時刻が読めない）は捨てて残りを読む', async () => {
+    const doc = toSaved(noBoard(), NOW);
+    for (const bad of [
+      { forward: 0, eval_time: doc.ui.manual_market?.eval_time },
+      { forward: 'x', eval_time: doc.ui.manual_market?.eval_time },
+      { forward: 38_000, eval_time: 'not a time' },
+    ]) {
+      const raw = JSON.stringify({ ...doc, ui: { ...doc.ui, manual_market: bad } });
+      const r = shared(await readShareHash(`#p=1.${await gzipText(raw)}`));
+      expect('manualMarket' in r).toBe(false);
+      expect(r.legs).toHaveLength(1);
+    }
+  });
+});

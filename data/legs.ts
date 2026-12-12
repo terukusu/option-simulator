@@ -3,7 +3,7 @@
  *
  * - 板の足: 限月・行使価格・種別・売買を選ぶと建値の既定（買い = ask、売り = bid。D6）と mid を入れる。
  *   片側気配・気配なしの行は建値を手入力にし（既定 = ask − 呼値、無ければスマイルの理論価格）、印を付ける
- * - 手入力の足（板の無い限月。5.7 (a)）: 商品・限月・K・建値・IV を入れた足。SQ 日は暦から求め、
+ * - 手入力の足（板の無い限月。5.7 (a)）: 商品・限月・K・建値・IV（空欄可。#411）を入れた足。SQ 日は暦から求め、
  *   F は先物価格（basis 0）か指定値。「板なし（手入力）」の印
  * - 先物の足: 直近四半期限月は板の先物価格、それ以外の限月は建値を手入力
  *   （初期値はその月のオプションの合成先物、無ければ先物価格）
@@ -204,8 +204,11 @@ export interface ManualOptionLegInput {
   qty?: number;
   /** 建値（円） */
   entry: number;
-  /** IV（小数。0.25 = 25%）。アンカー IV として使う */
-  iv: number;
+  /**
+   * IV（小数。0.25 = 25%）。アンカー IV として使う。省略（#411）すると足は iv を持たず、評価のたびに建値から逆算する
+   * （model/position.ts の prepareLeg。アンカー IV の出どころ entry）
+   */
+  iv?: number;
   /** その限月の F（省略時は板の先物価格 = basis 0。5.7 (b) と同じ扱い）。板にある限月では指定できない */
   forward?: number;
 }
@@ -224,7 +227,9 @@ export function manualOptionLeg(
   input: ManualOptionLegInput,
   holidays: Holidays = [],
 ): ManualOptionLeg {
-  if (!(input.iv > 0) || !Number.isFinite(input.iv)) throw new Error('IV は正の数（小数）');
+  if (input.iv !== undefined && (!(input.iv > 0) || !Number.isFinite(input.iv))) {
+    throw new Error('IV は正の数（小数）');
+  }
   if (!(input.k > 0)) throw new Error('行使価格は正の数');
   if (!(input.entry >= 0)) throw new Error('建値は 0 以上');
   const leg: OptionLeg = {
@@ -236,7 +241,7 @@ export function manualOptionLeg(
     side: input.side,
     qty: input.qty ?? 1,
     entry: input.entry,
-    iv: input.iv,
+    ...(input.iv === undefined ? {} : { iv: input.iv }),
     mid: null,
     // 板が無いときは持たない（今までどおりの扱い）
     ...openedAtOf(chain),

@@ -46,6 +46,8 @@ export interface SettingsDialogProps {
   metricsUnit: MetricsUnitSetting;
   feePerLot: number;
   header: HeaderModel | null;
+  /** 板が無いときの市場の前提（#411。板が無く市場があるときだけ） */
+  manual?: { assumptions: string[]; calendarWarning: string | null } | null;
   dispatch: (a: Action) => void;
   /** 幅の段階（スマホだけテーマの行を出す = settingsHasTheme。#275） */
   tier: Tier;
@@ -255,8 +257,14 @@ function AiProfileField({
 function SettingsBody(p: SettingsDialogProps) {
   const { dispatch, feePerLot } = p;
   const v = useMemo(
-    () => settingsModel({ atmBasis: p.atmBasis, metricsUnit: p.metricsUnit, header: p.header }),
-    [p.atmBasis, p.metricsUnit, p.header],
+    () =>
+      settingsModel({
+        atmBasis: p.atmBasis,
+        metricsUnit: p.metricsUnit,
+        header: p.header,
+        manual: p.manual ?? null,
+      }),
+    [p.atmBasis, p.metricsUnit, p.header, p.manual],
   );
   // 手数料の欄（旧画面の指標と同じ規則: 入力ごとに検証、通って値が変わったら入れる。外で値が変わったら欄を戻す）
   const [feeText, setFeeText] = useState(String(feePerLot));
@@ -434,15 +442,12 @@ function SettingsBody(p: SettingsDialogProps) {
           <span class="set-k">前提</span>
           <span class="set-ro">変更不可</span>
         </div>
-        {v.noBoard !== null ? (
-          <p class="set-note">{v.noBoard}</p>
-        ) : (
-          v.assumptions.map((a) => (
-            <p class={a.warn ? 'set-note warn' : 'set-note'} key={a.text}>
-              {a.text}
-            </p>
-          ))
-        )}
+        {v.noBoard !== null && <p class="set-note">{v.noBoard}</p>}
+        {v.assumptions.map((a) => (
+          <p class={a.warn ? 'set-note warn' : 'set-note'} key={a.text}>
+            {a.text}
+          </p>
+        ))}
       </div>
     </div>
   );

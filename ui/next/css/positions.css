@@ -462,6 +462,11 @@
   font-size: var(--fs-sm);
 }
 
+/* 手入力の OP の確認の 1 行で IV を求められないとき（#411） */
+.pos-form .note.warn {
+  color: var(--warn);
+}
+
 .pos-form .form-err {
   color: var(--loss);
   font-size: var(--fs-sub);
@@ -470,6 +475,7 @@
 .pos-form .form-acts {
   display: flex;
   justify-content: flex-end;
+  gap: var(--sp-2);
 }
 
 /* ===== 見出しの [＋ 板から追加]（#325）: 文字 + 小さめのアイコン。折り返さない（.btn の nowrap） ===== */

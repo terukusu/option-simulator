@@ -14,6 +14,8 @@
 // ok、ほかの日は not_ready（両方の表示を dev で見る）。生成はこのファイルの中に閉じる（tests/ を import しない）。
 // 日次の値（#152）の合成の応答も `/fixtures/atm_daily` で配る（`/api/atm_daily` と同じ形。架空の値。種つき）。
 // AI の中継（#135）の偽の応答も `/fixtures/ai/status`・`/fixtures/ai/messages`（偽の SSE。Anthropic を呼ばない）で配る。
+// 環境変数 DEV_NO_BOARD=1 のときは板（`/fixtures/<name>.json`）を 404 にする（#411。板が無いときに手入力で始める画面を
+// dev で見る。最後に取れた板のフォールバックを使わないよう、プライベートウインドウか保存を消して開く）。
 // 画像の読み取り（#318）は `/fixtures/ai/read_positions`（合成の結果 SYNTH_READ_RESULT を返す。画像は読まずに捨てる）。
 // 診断 = 考え中 → 文（事前計算の値を書き写す）、追加の質問 = tool_use（evaluate_scenario）→ ツールの結果を受けて文。
 // 「ヘッジ」を含む質問はツール propose_position（#139）→ 提案のカード。
@@ -1307,7 +1309,7 @@ export function serveSyntheticFixtures() {
         }
         const name = FIXTURE_PATH.exec(path)?.[1];
         if (!name) return next();
-        if (!SERVED_FIXTURES.includes(name)) {
+        if (!SERVED_FIXTURES.includes(name) || process.env.DEV_NO_BOARD === '1') {
           res.statusCode = 404;
           res.end();
           return;

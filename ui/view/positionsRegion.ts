@@ -13,7 +13,14 @@
  * 単位: 金額は円（表示は metrics.unit）、Δ はラージ換算（枚）とミニ換算、IV は小数（表示は %）。
  */
 
-import { type Chain, type FutureLegInput, futureLeg, manualOptionLeg } from '../../data';
+import {
+  type Chain,
+  type FutureLegInput,
+  futureLeg,
+  type ManualOptionLegInput,
+  manualIvCheck,
+  manualOptionLeg,
+} from '../../data';
 import {
   type FutureProduct,
   type Holidays,
@@ -225,8 +232,6 @@ export interface LegDetailView {
   items: DetailItem[];
   /** 印の全文（markLabels・warnings・error。説明文） */
   marks: { text: string; warn: boolean }[];
-  /** IV の欄は空欄にできない（手入力の足） */
-  ivRequired: boolean;
 }
 
 /** 足の状態（旧 Metrics の足別と同じ語。live は出さない） */
@@ -384,7 +389,6 @@ export function legDetail(
     scenario,
     items,
     marks,
-    ivRequired: row.marks.includes('no_board'),
   };
 }
 
@@ -583,7 +587,12 @@ export interface OptionFormValues {
 
 /** 先物の足の既定値（旧 LegForms と同じ: ミニ・板の先物の限月・買い・1・建値空欄 = 板の先物） */
 export function futureFormDefault(chain: Chain): FutureFormValues {
-  return { product: 'fut_mini', contract: chain.future.id, side: 'buy', qty: '1', entry: '' };
+  return futureFormDefaultFor(chain.future.id);
+}
+
+/** 先物の足の既定値（限月を渡す。板が無いときは板の代わりの市場の先物の限月。#411） */
+export function futureFormDefaultFor(contract: string): FutureFormValues {
+  return { product: 'fut_mini', contract, side: 'buy', qty: '1', entry: '' };
 }
 
 /** 手入力 OP の足の既定値（旧 LegForms と同じ: put・売り・1） */
@@ -630,33 +639,42 @@ export function futureForm(chain: Chain, holidays: Holidays, f: FutureFormValues
 }
 
 /**
- * 手入力 OP の足の追加: 旧 LegForms と同じ順のパース（限月 → K → 枚数 → 建値 → IV（空欄不可））、
- * 通れば reducer と同じ manualOptionLeg(chain, input, holidays) で組み立てる（投げたらその文言）。
+ * 手入力 OP の足の追加: 旧 LegForms と同じ順のパース（限月 → K → 枚数 → 建値 → IV（空欄可 = 建値から逆算。#411））、
+ * 通れば reducer と同じ manualOptionLeg(chain, input, holidays) で組み立て（投げたらその文言）、data/manualMarket.ts の
+ * manualIvCheck で IV を確かめる（IV 空欄で逆算できない・建値が価格の範囲の外ならその文言）。chain は評価に使う Chain
+ * （板か板なしの市場）。IV を入れた足の建値の範囲の検証は板が無いとき（noBoard）だけ（板がある経路の検証は今のまま）。
  */
-export function optionForm(chain: Chain, holidays: Holidays, f: OptionFormValues): LegFormResult {
+export function optionForm(
+  chain: Chain,
+  holidays: Holidays,
+  f: OptionFormValues,
+  noBoard = false,
+): LegFormResult {
   const expiry = parseContract(f.expiry);
   const k = parseStrike(f.k);
   const qty = parseQty(f.qty);
   const entry = parseEntry(f.entry);
-  const iv = parseIvPct(f.iv, false);
+  const iv = parseIvPct(f.iv, true);
   for (const r of [expiry, k, qty, entry, iv]) {
     if (!r.ok) return { ok: false, message: r.message };
   }
-  if (!expiry.ok || !k.ok || !qty.ok || !entry.ok || !iv.ok || iv.value === null) {
+  if (!expiry.ok || !k.ok || !qty.ok || !entry.ok || !iv.ok) {
     return { ok: false, message: '足を追加できない' };
   }
-  const input = {
-    product: 'op_large' as const,
+  const input: ManualOptionLegInput = {
+    product: 'op_large',
     expiry: expiry.value,
     type: f.type,
     k: k.value,
     side: f.side,
     qty: qty.value,
     entry: entry.value,
-    iv: iv.value,
+    ...(iv.value === null ? {} : { iv: iv.value }),
   };
   try {
     const built = manualOptionLeg(chain, input, holidays);
+    const check = manualIvCheck(built, chain.evalTime, chain.r, undefined, noBoard);
+    if (!check.ok) return { ok: false, message: check.message };
     return { ok: true, action: { type: 'addManualLeg', input }, toast: addedToast(built.leg).text };
   } catch (e) {
     return { ok: false, message: errorText(e) };
@@ -834,6 +852,8 @@ export const MANUAL_ADD_SHORT = '手入力…';
 export const PICK_BAND_TEXT = 'bid / ask を押すとポジションに戻ります';
 /** 足 0 本の空の欄の案内 */
 export const EMPTY_LEGS_TEXT = `[${PICK_LABEL}] で板の bid（売り）/ ask（買い）を押すか、[${SHAPES_LABEL}] で形を選ぶか、[${MANUAL_ADD_SHORT}] で足を入れる`;
+/** 空の欄の案内（板が無いとき。#411） */
+export const EMPTY_LEGS_NO_BOARD_TEXT = `板が無いときは [${MANUAL_ADD_SHORT}] で F・評価時刻と足を入れると損益を出せる`;
 
 /**
  * 選んだ足の行を見せる .panel-body の scrollTop（座標は同じ基準の px）。見えていれば同じ値、上にはみ出せば

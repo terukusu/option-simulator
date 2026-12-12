@@ -13,14 +13,18 @@ import {
   type FutureLegInput,
   futureLeg,
   type LegMark,
+  type ManualMarket,
   type ManualOptionLegInput,
+  manualMarketChain,
   manualOptionLeg,
+  validManualMarket,
 } from '../data';
 import {
   type AtmBasis,
   applyPreset,
   CRASH_PRESETS,
   type FutureMarket,
+  type Holidays,
   type Leg,
   type ModelSettings,
   type OptionExpiryMarket,
@@ -112,6 +116,11 @@ export interface LoadErrorView {
 
 export interface State {
   chain: Chain | null;
+  /**
+   * 板が無いときの市場（F・評価時刻。#411。設計 5.7「板が無いとき」）。板が無いあいだだけ評価に使い（evalChainOf）、
+   * 板が読めても捨てない（板が優先）。保存は ui.manual_market
+   */
+  manualMarket: ManualMarket | null;
   /** 読み込んだ板の名前（fixture 名・ファイル名・API） */
   sourceLabel: string | null;
   /** 板を読み込んだ時刻（ブラウザの時計、epoch ミリ秒。#34。失敗しても前の値を保つ） */
@@ -201,6 +210,7 @@ export function nextTabName(taken: ReadonlyArray<{ name: string }>): string {
 
 export const initialState: State = {
   chain: null,
+  manualMarket: null,
   sourceLabel: null,
   fetchedAt: null,
   boardStale: false,
@@ -278,6 +288,11 @@ export type Action =
   | { type: 'addBoardLeg'; expiry: string; k: number; optionType: OptionType; side: Side }
   | { type: 'addFutureLeg'; input: FutureLegInput }
   | { type: 'addManualLeg'; input: ManualOptionLegInput }
+  /**
+   * 板が無いときの市場（F・評価時刻）を置く（#411）。F 有限 > 0・評価時刻 有限でなければ・同じ値なら state のまま。
+   * 板が無ければ全部の足の市場を新しい市場で作り直す（板を読み直したときと同じ refreshLegMarkets）
+   */
+  | { type: 'setManualMarket'; market: ManualMarket }
   | { type: 'editLeg'; id: number; patch: LegPatch }
   /**
    * 板の OP の足の行使価格を変える（#82。舞台の足マーカーのドラッグ）: 同じ id・枚数・売買・限月・種別のまま、
@@ -317,6 +332,8 @@ export type Action =
       name?: string;
       /** 保有の印（#301）。作業中のタブの印をこの値にする（省略 = 印なし） */
       held?: boolean;
+      /** 板が無いときの市場（URL 共有。#411）。板が無い受け手だけ使う（板があれば無視） */
+      manualMarket?: ManualMarket;
     }
   /** 保存一覧の項目・URL 共有を新しいタブで開く（#71・#72。上限なら何もしない。作業中のタブは残す） */
   | {
@@ -328,6 +345,8 @@ export type Action =
       name?: string;
       /** 保有の印（#301）。新しいタブに true のときだけ付ける（作業中だったタブの印は変えない） */
       held?: boolean;
+      /** 板が無いときの市場（URL 共有。#411）。板が無い受け手だけ使う */
+      manualMarket?: ManualMarket;
     }
   /** タブを足す（作業中のタブの右隣。empty = 足 0 本、copy = 作業中の足の写し）。上限なら何もしない */
   | { type: 'addTab'; mode: 'empty' | 'copy' }
@@ -405,6 +424,29 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : '足を追加できない';
 }
 
+/**
+ * 評価に使う Chain（#411）: 板があれば板（同じ参照 = 板がある経路の memo・計算は変わらない）、板が無く板なしの市場が
+ * あれば板の代わり（data/manualMarket.ts の manualMarketChain。限月 0 本・先物 = F）、どちらも無ければ null。
+ * state.chain には入れない（板に依存する機能の判定は今の「板が無い」のまま）
+ */
+export function evalChainOf(
+  chain: Chain | null,
+  manual: ManualMarket | null,
+  holidays: Holidays,
+): Chain | null {
+  return chain ?? (manual ? manualMarketChain(manual, holidays) : null);
+}
+
+const evalChain = (state: State, holidays: Holidays = state.calendar.holidays): Chain | null =>
+  evalChainOf(state.chain, state.manualMarket, holidays);
+
+/** 板が無いときに入れた足は建てた日時を持たない（板の代わりのスナップショット時刻で付けない。#411） */
+function withoutOpenedAt<L extends Leg>(state: State, leg: L): L {
+  if (state.chain !== null || !('openedAt' in leg)) return leg;
+  const { openedAt: _o, ...rest } = leg;
+  return rest as L;
+}
+
 function pushLeg(state: State, leg: Omit<UiLeg, 'id'>): State {
   return {
     ...state,
@@ -471,9 +513,10 @@ function loadLegs(
   scenario: Scenario | null,
 ): State {
   const legs: UiLeg[] = src.map((l, i) => ({ ...l, id: i + 1 }));
+  const ec = evalChain(state);
   return {
     ...state,
-    legs: state.chain ? refreshLegMarkets(state.chain, legs, state.calendar.holidays) : legs,
+    legs: ec ? refreshLegMarkets(ec, legs, state.calendar.holidays) : legs,
     nextId: legs.length + 1,
     scenario: scenario !== null && validScenarioPatch(scenario) ? scenario : state.scenario,
     smilePick: null,
@@ -672,13 +715,12 @@ export function reduce(state: State, action: Action): State {
       ) {
         return state;
       }
+      // 足の市場（手入力の足・限月違いの先物の足の SQ）を新しい休業日で作り直す。編集は変えない（板が無ければ板なしの市場で）
+      const ec = evalChain(state, calendar.holidays);
       return {
         ...state,
         calendar,
-        // 足の市場（手入力の足・限月違いの先物の足の SQ）を新しい休業日で作り直す。編集は変えない
-        legs: state.chain
-          ? refreshLegMarkets(state.chain, state.legs, calendar.holidays)
-          : state.legs,
+        legs: ec ? refreshLegMarkets(ec, state.legs, calendar.holidays) : state.legs,
       };
     }
     case 'calendarFailed':
@@ -748,11 +790,12 @@ export function reduce(state: State, action: Action): State {
       }
     }
     case 'addFutureLeg': {
-      if (!state.chain) return state;
+      const ec = evalChain(state);
+      if (!ec) return state;
       try {
-        const built = futureLeg(state.chain, action.input, state.calendar.holidays);
+        const built = futureLeg(ec, action.input, state.calendar.holidays);
         return pushLeg(state, {
-          leg: built.leg,
+          leg: withoutOpenedAt(state, built.leg),
           marks: built.marks,
           futureMarket: { contract: built.leg.contract, market: built.market },
         });
@@ -762,14 +805,31 @@ export function reduce(state: State, action: Action): State {
     }
     case 'addManualLeg': {
       try {
-        const built = manualOptionLeg(state.chain, action.input, state.calendar.holidays);
+        const built = manualOptionLeg(evalChain(state), action.input, state.calendar.holidays);
         const onBoard = !built.marks.includes('no_board');
-        const leg: Omit<UiLeg, 'id'> = { leg: built.leg, marks: built.marks };
+        const leg: Omit<UiLeg, 'id'> = {
+          leg: withoutOpenedAt(state, built.leg),
+          marks: built.marks,
+        };
         if (!onBoard) leg.optionMarket = { expiry: built.leg.expiry, market: built.market };
         return pushLeg(state, leg);
       } catch (e) {
         return { ...state, legError: errorText(e) };
       }
+    }
+    case 'setManualMarket': {
+      const { market } = action;
+      if (!validManualMarket(market)) return state;
+      const cur = state.manualMarket;
+      if (cur && cur.forward === market.forward && cur.evalTime === market.evalTime) return state;
+      const manualMarket = { forward: market.forward, evalTime: market.evalTime };
+      if (state.chain) return { ...state, manualMarket };
+      const { holidays } = state.calendar;
+      return {
+        ...state,
+        manualMarket,
+        legs: refreshLegMarkets(manualMarketChain(manualMarket, holidays), state.legs, holidays),
+      };
     }
     case 'editLeg':
       return {
@@ -845,10 +905,16 @@ export function reduce(state: State, action: Action): State {
     case 'openPositionInNewTab': {
       // 作業中のタブを置き換える（openPosition）か、新しいタブを足して読み込む（#71。上限なら何もしない）
       const { feePerLot, futureBasis } = action;
+      // URL の板なしの市場は板が無い受け手だけ（足を読む前に置く。#411）
+      const m = action.manualMarket;
+      const base =
+        state.chain === null && m !== undefined && validManualMarket(m)
+          ? { ...state, manualMarket: { forward: m.forward, evalTime: m.evalTime } }
+          : state;
       const next =
         action.type === 'openPosition'
-          ? setActiveHeld(loadLegs(state, action.legs, action.scenario), action.held === true)
-          : addTabWith(state, action.legs, action.scenario, action.held === true);
+          ? setActiveHeld(loadLegs(base, action.legs, action.scenario), action.held === true)
+          : addTabWith(base, action.legs, action.scenario, action.held === true);
       if (next === null) return state;
       const named = action.name === undefined ? next : renameActive(next, action.name);
       return {

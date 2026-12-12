@@ -8,6 +8,7 @@ import { type OptTarget, optLtdOf, optOpenLabel, optTargetOfLeg } from '../../vi
 import { type PositionRow, SIDE_LABEL, toggledSide } from '../../view/position';
 import {
   type DetailItem,
+  EMPTY_LEGS_NO_BOARD_TEXT,
   EMPTY_LEGS_TEXT,
   flipToast,
   type GreekLine,
@@ -166,13 +167,8 @@ export function Positions(p: Props) {
       ...(hasChain ? {} : { title: NO_CHAIN_TEXT }),
       onSelect: p.onShapes,
     },
-    {
-      key: 'add',
-      label: '手入力で足を追加…',
-      disabled: !hasChain,
-      ...(hasChain ? {} : { title: NO_CHAIN_TEXT }),
-      onSelect: () => setDialog('leg'),
-    },
+    // 板が無くても押せる（F・評価時刻を入れて始める。#411）
+    { key: 'add', label: '手入力で足を追加…', onSelect: () => setDialog('leg') },
     {
       key: 'hedge',
       label: 'デルタヘッジ…',
@@ -239,7 +235,7 @@ export function Positions(p: Props) {
       >
         {rows.length === 0 ? (
           <div class="empty-state">
-            <p>{EMPTY_LEGS_TEXT}</p>
+            <p>{hasChain ? EMPTY_LEGS_TEXT : EMPTY_LEGS_NO_BOARD_TEXT}</p>
             <div class="acts">
               {pickButton('btn sm')}
               <button
@@ -251,13 +247,7 @@ export function Positions(p: Props) {
               >
                 {SHAPES_LABEL}
               </button>
-              <button
-                type="button"
-                class="btn sm"
-                disabled={!hasChain}
-                title={hasChain ? undefined : NO_CHAIN_TEXT}
-                onClick={() => setDialog('leg')}
-              >
+              <button type="button" class="btn sm" onClick={() => setDialog('leg')}>
                 {MANUAL_ADD_SHORT}
               </button>
             </div>
@@ -311,6 +301,8 @@ export function Positions(p: Props) {
         open={dialog === 'leg'}
         onClose={() => setDialog(null)}
         chain={state.chain}
+        manualMarket={state.manualMarket}
+        legCount={state.legs.length}
         holidays={state.calendar.holidays}
         dispatch={dispatch}
         push={push}
@@ -468,8 +460,8 @@ function LegDetail(p: {
             label={`${name} の IV（%）`}
             value={it.value}
             parse={(t) => {
-              // 板の足は空欄で編集の取り消し（建値から IV を求める）。手入力の足は IV が要る
-              const r = parseIvPct(t, !d.ivRequired);
+              // 空欄で編集の取り消し（建値から IV を求める。手入力の足も。#411）
+              const r = parseIvPct(t, true);
               return r.ok ? { ok: true, value: { iv: r.value } } : r;
             }}
             onCommit={p.onEdit}

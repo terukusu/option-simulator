@@ -13,6 +13,7 @@
  * - 変換・検証は純関数（圧縮だけ非同期。圧縮の関数は引数で差し替えられる = テストで非対応・失敗を作る）
  */
 
+import type { ManualMarket } from '../data';
 import { isObj, own, readWorkspaceValue, type SavedWorkspaceV1 } from './persist';
 import { type Action, MAX_TABS, sanitizeTabName, type UiLeg } from './state';
 
@@ -266,6 +267,8 @@ export interface SharedPosition {
   boardSnapshotAt: number | null;
   /** 保有の印（#301。文書の position.held が true のときだけ true。オーナー判断 3 = URL で渡す） */
   held: boolean;
+  /** 板が無いときの市場（#411。文書の ui.manual_market が読めたときだけキーを持つ。板が無い受け手だけ使う） */
+  manualMarket?: ManualMarket;
 }
 
 export type ShareRead =
@@ -309,6 +312,7 @@ export function readSharedText(text: string): ShareRead {
       savedAt,
       boardSnapshotAt: position.boardSnapshotAt,
       held: position.held === true,
+      ...(ui.manualMarket ? { manualMarket: ui.manualMarket } : {}),
     },
   };
 }
@@ -365,6 +369,8 @@ export function shareOpenAction(shared: SharedPosition, mode: 'replace' | 'newTa
     futureBasis: null,
     name: shared.name,
     held: shared.held,
+    // 板の有無で使うかは reducer が決める（板が無い受け手だけ。#411）
+    ...(shared.manualMarket ? { manualMarket: shared.manualMarket } : {}),
   };
 }
 

@@ -272,6 +272,10 @@
 //   --dom <file>                           body の下の要素の tag.class の並びを書き出す（DOM の変化の比較用）
 //   --shots <dir>                          スクリーンショットを書く（合成の板だけ。リポジトリに入れない）
 //   --max-wraps <n>                        折り返しが n 件を超えたら失敗にする（渡したときだけ判定）
+//   --no-board                             #411: 板を返さない dev の応答（/fixtures/latest.json を 404）で開き、4 幅で板なしの画面・
+//                                          手入力のダイアログ（F・評価時刻の欄つき）・F 38,000 と put の売り 1 本（IV 空欄）を入れた画面の
+//                                          縦・横 0px・損益グラフの線・指標の値・確認の 1 行の逆算の IV、深い ITM の put（IV 1・建値 5）の
+//                                          エラーを測る（--flows にも入る）
 //   --quotes-only                          #272: 気配だけの板（scripts/synthBoard.ts の quotesOnlyChainJson。気配の IV・データ元のグリーク・
 //                                          ATM の表示・約定・日経平均が null）で開く。newContext で作る画面の /fixtures/latest.json を
 //                                          差し替える（322 行の板の差し替えは後から登録するのでそちらが優先）。IV 推移の「今」の印は
@@ -346,6 +350,7 @@ const known = new Set([
   '--zoom',
   '--smile-act',
   '--loss-rail',
+  '--no-board',
 ]);
 for (const a of args) {
   if (a.startsWith('--') && !known.has(a)) {
@@ -382,6 +387,7 @@ const landOnly = flag('--land');
 const zoomOnly = flag('--zoom');
 const smileActOnly = flag('--smile-act');
 const lossRailOnly = flag('--loss-rail');
+const noBoardOnly = flag('--no-board');
 if (zoomOnly && (flows || landOnly || parts)) {
   // 拡大の状態はほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#328）
   console.error('--zoom は --flows・--land・--parts と一緒に使えない');
@@ -7811,6 +7817,121 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'pass' : 'fail'}  ${name}${detail ? `（${detail}）` : ''}`);
 }
 
+/** #411: 板を返さない dev の応答（/fixtures/latest.json を 404 に。保存した最後の板も無い = 板なしで開く） */
+async function routeNoBoard(target) {
+  await target.route('**/fixtures/latest.json', (route) =>
+    route.fulfill({ status: 404, body: '' }),
+  );
+}
+
+/** 板なしで手入力の足を入れる OP の限月（端末の今の約 2 か月後。評価時刻の既定 = 今より後の SQ） */
+function noBoardExpiry() {
+  const d = new Date(Date.now() + 9 * 3_600_000 + 60 * 86_400_000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * #411 板が無いときも手入力で始める（--no-board。--flows にも入る）: 4 幅で (1) 板なしで開いた画面・(2) ⋯ > 手入力で足を
+ * 追加…（F・評価時刻の欄つき）・(3) F 38,000・put 36,000 売り・建値 150・IV 空欄を入れた画面の縦・横 0px、損益グラフの線
+ * 1 本以上・指標のタイルに — 以外の値・確認の 1 行に逆算の IV。加えて IV 1・建値 5 の深い ITM の put（K 46,000）は開いたまま
+ * role="alert" で足 1 本のまま。価格は架空の値
+ */
+async function noBoardAll() {
+  const P = 'section.positions';
+  for (const [w, h] of SIZES) {
+    const vp = { width: w, height: h };
+    const tag = `#411 板なし ${w}x${h}`;
+    const phoneSize = w <= PHONE_MAX;
+    const ctx = await newContext(vp, { [PREFS_KEY]: prefsText('dark') });
+    await routeNoBoard(ctx);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    const pill = await page.getAttribute('.pill', 'data-state').catch(() => null);
+    check(`${tag} 市場ピルは読めない（failed）`, pill === 'failed', `${pill}`);
+    const s1 = await report(page, `${tag} 開いた画面`, w, h, `noboard-${w}-1`);
+    if (w < 1200) await setShell(page, 'positions', phoneSize ? 'full' : 'peek');
+    const empty = page.locator(`${P} .empty-state button`, { hasText: '手入力…' });
+    const emptyOn = (await empty.count()) === 1 && (await empty.isEnabled());
+    check(`${tag} 空の欄の [手入力…] が押せる`, emptyOn);
+    await page.click(`${P} button[aria-label="ポジションの操作"]`);
+    await page.click('[role="menuitem"]:has-text("手入力で足を追加…")');
+    const opened = await page
+      .waitForSelector('dialog[open] input[name="forward"]', { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    const evalText = await page.inputValue('dialog[open] input[name="evalTime"]').catch(() => '');
+    check(
+      `${tag} ⋯ > 手入力で足を追加… で F・評価時刻の欄つきのダイアログ（評価時刻の既定 ${evalText}）`,
+      opened && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(evalText),
+    );
+    const s2 = await report(page, `${tag} 手入力のダイアログ`, w, h, `noboard-${w}-2`);
+    await page.click('dialog[open] .seg button:has-text("OP（手入力）")');
+    await page.fill('dialog[open] input[name="forward"]', '38000');
+    await page.fill('dialog[open] input[name="expiry"]', noBoardExpiry());
+    await page.fill('dialog[open] input[name="k"]', '36000');
+    await page.fill('dialog[open] input[name="entry"]', '150');
+    await page.waitForTimeout(150);
+    const preview = (await page.textContent('dialog[open] p.note.preview').catch(() => null)) ?? '';
+    check(
+      `${tag} 確認の 1 行に逆算の IV（${preview}）`,
+      /IV \d+\.\d%（建値から）/.test(preview) && preview.startsWith('SQ '),
+    );
+    await page.click('dialog[open] button[type="submit"]');
+    await page.waitForTimeout(400);
+    await settleMotion(page);
+    const legs1 = await page.locator(`${P} li.leg`).count();
+    const closed = (await page.locator('dialog[open]').count()) === 0;
+    const paths = await page.locator('section.stage path.ln').count();
+    if (w < 1200) await setShell(page, 'metrics', 'peek');
+    await page.waitForTimeout(200);
+    const tiles = await page.evaluate(() =>
+      [...document.querySelectorAll('section.metrics .tile .v')].map((e) =>
+        (e.textContent ?? '').trim(),
+      ),
+    );
+    const valued = tiles.filter((t) => t !== '' && t !== '—').length;
+    check(
+      `${tag} 足 1 本・閉じる・損益グラフの線 ${paths} 本・指標のタイル ${valued} / ${tiles.length} 枚に値`,
+      legs1 === 1 && closed && paths >= 1 && valued >= 1,
+      tiles.join(' | '),
+    );
+    // 板を読めなくても板なしの市場があれば、広い幅もスマホも「F 手入力」の文（幅で文を変えない。レビュー #4）
+    const whenText = ((await page.textContent('.pill .when').catch(() => null)) ?? '').trim();
+    check(`${tag} 市場ピルの時刻の場所は F 手入力（${whenText}）`, whenText.includes('F 手入力'));
+    const s3 = await report(page, `${tag} 足 1 本`, w, h, `noboard-${w}-3`);
+    // 深い ITM の put（IV 1%・建値 5）は入らない
+    if (w < 1200) await setShell(page, 'positions', phoneSize ? 'full' : 'peek');
+    await page.click(`${P} button[aria-label="ポジションの操作"]`);
+    await page.click('[role="menuitem"]:has-text("手入力で足を追加…")');
+    await page
+      .waitForSelector('dialog[open] input[name="forward"]', { timeout: 3000 })
+      .catch(() => {});
+    const fKept = await page.inputValue('dialog[open] input[name="forward"]').catch(() => '');
+    await page.click('dialog[open] .seg button:has-text("OP（手入力）")');
+    await page.fill('dialog[open] input[name="expiry"]', noBoardExpiry());
+    await page.fill('dialog[open] input[name="k"]', '46000');
+    await page.fill('dialog[open] input[name="entry"]', '5');
+    await page.fill('dialog[open] input[name="iv"]', '1');
+    await page.click('dialog[open] button[type="submit"]');
+    await page.waitForTimeout(200);
+    const alert = (await page.textContent('dialog[open] [role="alert"]').catch(() => null)) ?? '';
+    const legs2 = await page.locator(`${P} li.leg`).count();
+    check(
+      `${tag} IV 1・建値 5 の深い ITM の put → 開いたまま「${alert}」・足 ${legs2} 本のまま（F は ${fKept} のまま）`,
+      alert.includes('割引本源的価値') &&
+        (await page.locator('dialog[open]').count()) === 1 &&
+        legs2 === 1 &&
+        fKept === '38000',
+    );
+    check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+    if (!(s1 && s2 && s3)) failed = true;
+    await ctx.close();
+  }
+}
+
 async function runFlows() {
   const phone = { width: 390, height: 844 };
   const pc = { width: 1440, height: 900 };
@@ -7842,6 +7963,8 @@ async function runFlows() {
   await pickPcFlow();
   // #20 形から組む（--shapes だけでも流せる）
   for (const vp of [phone, pc]) await shapesFlows(vp);
+  // #411 板が無いときも手入力で始める（--no-board だけでも流せる）
+  await noBoardAll();
   // #318 画像から建玉を読み取る（--import だけでも流せる）
   await importAll();
 
@@ -22339,6 +22462,8 @@ try {
       await backTermFlows(vp);
     }
     await backTermLook();
+  } else if (noBoardOnly && !parts) {
+    await noBoardAll();
   } else if (flows) await runFlows();
   else await measureAll();
 } finally {
