@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCalendar, normalizeChain } from '../../data';
+import { buildCalendar, IV_DEFINITION_TEXT, normalizeChain, UNKNOWN_SOURCES } from '../../data';
 import bundledJson from '../../data/calendar/calendar.json';
 import { CALENDAR } from '../../ui/calendar';
 import { loaderNote } from '../../ui/load';
@@ -14,6 +14,7 @@ import {
   pillDate,
   visibleTags,
 } from '../../ui/view/marketPill';
+import { browserSources, NO_AS_OF, sourceRows } from '../../ui/view/sources';
 import { fixture } from '../support/fixtures';
 
 /** #87 AC-2: 市場ピル（要約 + 全文）。板は合成（架空の値）。 */
@@ -301,6 +302,80 @@ describe('marketPill の要約', () => {
     expect(visibleTags(p.tags, 3).more).toBe(1);
     expect(visibleTags(p.tags, 2).shown.map((t) => t.label)).toEqual(['読み込み中…', '読めない']);
     expect(visibleTags(p.tags, 9).more).toBe(0);
+  });
+
+  it('#412 C3: 食い違いの印があればタグ「供給元の食い違い」（カレンダー期限切れの次）、無ければタグなし', () => {
+    const chain = normalizeChain(fixture('latest'));
+    const cal = buildCalendar({ ...bundledJson, covered_until: '2026-10-12' }, 'bundled');
+    const h = headerModel(chain, 'B', cal, { fetchedAt: FETCHED, label: 'x', stale: true });
+    const rows = sourceRows({
+      names: browserSources({
+        api: UNKNOWN_SOURCES,
+        chainOrigin: 'file',
+        calendarOrigin: 'bundled',
+        devFixtures: false,
+      }),
+      api: UNKNOWN_SOURCES,
+      asOf: NO_AS_OF,
+      boardSource: null,
+      mismatches: [{ kind: 'iv_definition', domain: 'iv', text: IV_DEFINITION_TEXT }],
+    });
+    const p = marketPill(h, null, { ...IDLE, sources: { rows, mismatch: true } });
+    expect(p.tags.map((t) => t.key)).toEqual(['boardStale', 'calendar', 'mismatch', 'reason']);
+    const tag = p.tags.find((t) => t.key === 'mismatch');
+    expect(tag).toEqual({
+      key: 'mismatch',
+      label: '供給元の食い違い',
+      short: '食い違い',
+      warn: true,
+    });
+    expect(PILL_TAG_ORDER.indexOf('mismatch')).toBe(PILL_TAG_ORDER.indexOf('calendar') + 1);
+    expect(p.warn).toBe(true);
+    expect(p.summary).toContain('供給元の食い違い');
+    // 供給元の 6 行は全文に（印は IV 推移の行）
+    expect(p.full.sources.map((r) => r.k)).toEqual([
+      '板',
+      '取引カレンダー',
+      'IV 推移',
+      '日次の値',
+      '足',
+      'JSCC',
+    ]);
+    expect(p.full.sources[2]?.marks).toEqual([IV_DEFINITION_TEXT]);
+    // 印 0 件ではタグなし・行はある
+    const none = marketPill(h, null, { ...IDLE, sources: { rows, mismatch: false } });
+    expect(none.tags.some((t) => t.key === 'mismatch')).toBe(false);
+    expect(none.full.sources).toHaveLength(6);
+    // sources を渡さなければ行なし（既存の呼び方）
+    expect(marketPill(h, null, IDLE).full.sources).toEqual([]);
+    // 板が無くても供給元の行は出る（板 = 無し）
+    const empty = marketPill(null, null, {
+      ...IDLE,
+      sources: {
+        rows: sourceRows({
+          names: browserSources({
+            api: UNKNOWN_SOURCES,
+            chainOrigin: null,
+            calendarOrigin: 'bundled',
+            devFixtures: false,
+          }),
+          api: UNKNOWN_SOURCES,
+          asOf: NO_AS_OF,
+          boardSource: null,
+          mismatches: [],
+        }),
+        mismatch: false,
+      },
+    });
+    expect(empty.full.sources[0]).toEqual({ k: '板', v: '無し', note: null, marks: [] });
+  });
+
+  it('#412 C4: 最も重い警告が食い違いならスマホの短縮形は「食い違い」（4 文字）', () => {
+    const h = latestHeader();
+    const p = marketPill(h, null, { ...IDLE, sources: { rows: [], mismatch: true } });
+    expect(p.shortTag?.key).toBe('mismatch');
+    expect(p.shortTag?.short).toBe('食い違い');
+    expect([...(p.shortTag?.short ?? '')]).toHaveLength(4);
   });
 
   it('同じ入力で同じ出力', () => {

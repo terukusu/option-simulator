@@ -97,6 +97,8 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。8 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
 - 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
 - 例（手元）: 板は自分の気配の一覧、JSCC と過去データは BigQuery = `DATA_SOURCE_CHAIN=quotes QUOTES_FILE=… CALENDAR_FILE=… GCP_PROJECT=…`（他の領域は既定の `bigquery`）
+- 画面の名乗り: ブラウザは API の板を読むときに `/api/sources` を読み（`data/sources.ts`。読めた値は保つ。読めなければ全領域「不明」で止まらず、次の [最新] で読み直す）、実際に読んだ出どころ（dev の合成・ファイル選択の板・同梱のカレンダー）と合わせて、市場ピルの詳細に「供給元」の 6 行を出す（`ui/view/sources.ts`。設計 7.4）
+- 食い違いの印（`data/sourceMismatch.ts`。設計 7.4・7.5）: 2 領域の名乗りがどちらも値を持ち違う = **混ぜている** とき、次を市場ピルのタグ `供給元の食い違い` と該当の行の 1 文で出す。`jscc_date`（板と JSCC。当て直しの基準日 ≠ 板から求めた基準日、今の JSCC が `not_ready`、当て直しが `no_recent`）、`jscc_keys`（板と JSCC。今の JSCC に足の銘柄が 1 件以上無い = 銘柄のキーの対応が違う可能性）、`iv_definition`（板と IV 推移。IV 推移の足があり今の板から「今」の点が求まれば、その点と過去の系列の iv30 の定義が違いうる。IV 推移の凡例の下にも 1 行）。`calendar_sq`（板の `sq_date`・`last_trading_day` が画面の取引カレンダーから求めた日と違う。`covered_until` 以下の限月だけ）は混ぜていなくても判定する。閾値は日付の一致（離れ 0 営業日で印）と件数 ≥ 1。全領域が同じ供給元（既定の全 `bigquery`）なら `calendar_sq` 以外は出ない
 
 ## 4. 中立の気配の一覧（`DATA_SOURCE=quotes`。形式のバージョン 1）
 

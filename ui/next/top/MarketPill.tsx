@@ -64,7 +64,7 @@ function Summary({ m, tier, noTag }: { m: MarketPillModel; tier: Tier; noTag: bo
 }
 
 /**
- * ポップオーバーの中身（旧 Header の全部 + 前提の ⓘ の文 + 表示中 + 失敗の詳細）。値はすべて JSX のテキスト。
+ * ポップオーバーの中身（旧 Header の全部 + 供給元の 6 行（#412）+ 前提の ⓘ の文 + 表示中 + 失敗の詳細）。値はすべて JSX のテキスト。
  * 前提の一覧は設定の末尾にあるので出さず、カレンダー期限切れの警告の文だけ（#279 V-06）
  */
 function Full({ f }: { f: PillFull }) {
@@ -115,6 +115,29 @@ function Full({ f }: { f: PillFull }) {
           </p>
         </section>
       ))}
+      {f.sources.length > 0 && (
+        <section class="pf-src" aria-label="供給元">
+          <p class="pf-mh">
+            <b>供給元</b>
+          </p>
+          <dl class="pf-rows">
+            {f.sources.map((r) => (
+              <div class="pf-row" key={r.k}>
+                <dt>{r.k}</dt>
+                <dd>
+                  <span class="v">{r.v}</span>
+                  {r.note && <span class="nt">{r.note}</span>}
+                  {r.marks.map((t) => (
+                    <span class="pf-mark warn" key={t}>
+                      {t}
+                    </span>
+                  ))}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
       {f.calendarWarning && <p class="pf-note warn">{f.calendarWarning}</p>}
       {f.hint && <p class="pf-note">{f.hint}</p>}
       {f.loaderNote && <p class="pf-note">{f.loaderNote}</p>}

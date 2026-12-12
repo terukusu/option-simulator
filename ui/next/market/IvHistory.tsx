@@ -54,6 +54,8 @@ export interface IvHistoryProps {
   onTf: (tf: IvTf) => void;
   onMode: (mode: IvMode) => void;
   onViewport: (v: Domain | null) => void;
+  /** 「今」の点と過去の系列の供給元が違うときの注記（#412。ivSourceNote。無ければ null） */
+  sourceNote?: string | null;
 }
 
 /**
@@ -203,6 +205,7 @@ function IvHistoryView(p: IvHistoryProps) {
           )}
           {rightLoaded && <span class="prog">薄い足 = 確定前</span>}
         </div>
+        {p.sourceNote && <p class="iv-src-note">{p.sourceNote}</p>}
       </div>
     </>
   );

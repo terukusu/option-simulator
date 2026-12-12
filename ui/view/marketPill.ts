@@ -4,7 +4,8 @@
  *
  * - 要約（ピル）: ● + `板 MM/DD HH:mm` + タグ（重い順）+ `F … · ATM … · 先物 …`。F・ATM は表示中の限月だけ（§11-11）、
  *   ATM は今の基準。F の ± は全文だけ。スマホは短縮形（`HH:mm` + 最も重い警告のタグ 1 つの短い形）
- * - 全文（ポップオーバー）: 旧 Header の全部 + 前提の ⓘ の文 + 表示中（loaderNote）+ 失敗の詳細
+ * - 全文（ポップオーバー）: 旧 Header の全部 + 供給元の 6 行（#412。PillLoad.sources）+ 前提の ⓘ の文 + 表示中（loaderNote）+ 失敗の詳細
+ * - 供給元の食い違い（#412。data/sourceMismatch.ts）が 1 つ以上ならタグ `供給元の食い違い`（カレンダー期限切れの次。警告）
  */
 
 import type { ManualMarket } from '../../data';
@@ -12,6 +13,7 @@ import type { LoadErrorView } from '../state';
 import type { HeaderModel, HeaderMonthView, ReferenceView } from './header';
 import { MANUAL_PILL_CLOCK, MANUAL_PILL_TIME, manualPillValues } from './manualMarket';
 import { boardNoticeText } from './notices';
+import type { PillSourceRow } from './sources';
 
 export type PillState = 'loading' | 'failed' | 'ready' | 'none';
 
@@ -20,6 +22,7 @@ export type PillTagKey =
   | 'failed'
   | 'boardStale'
   | 'calendar'
+  | 'mismatch'
   | 'noForward'
   | 'noAtm'
   | 'refStale'
@@ -33,6 +36,7 @@ export const PILL_TAG_ORDER: readonly PillTagKey[] = [
   'failed',
   'boardStale',
   'calendar',
+  'mismatch',
   'noForward',
   'noAtm',
   'refStale',
@@ -44,7 +48,7 @@ export const PILL_TAG_ORDER: readonly PillTagKey[] = [
 export interface PillTag {
   key: PillTagKey;
   label: string;
-  /** スマホの短縮形の文字（カレンダー期限切れ → 期限切れ。ほかは同じ） */
+  /** スマホの短縮形の文字（カレンダー期限切れ → 期限切れ・供給元の食い違い → 食い違い。ほかは同じ） */
   short: string;
   /** 警告（● の警告色・短縮形の対象） */
   warn: boolean;
@@ -59,6 +63,15 @@ export interface PillLoad {
   loaderNote: string;
   /** 板が無いときの市場（#411。板が無いときだけ時刻の場所・値に出す。板があれば渡しても使わない） */
   manual?: ManualMarket | null;
+  /** 供給元の 6 行と食い違いの印の有無（#412。無ければ供給元の行を出さない） */
+  sources?: PillSourcesInput | null;
+}
+
+/** 供給元（#412。ui/view/sources.ts の sourceRows と sourceMismatches の件数） */
+export interface PillSourcesInput {
+  rows: readonly PillSourceRow[];
+  /** 食い違いの印が 1 つ以上（タグ「供給元の食い違い」） */
+  mismatch: boolean;
 }
 
 /** 全文の 1 行（見出し・値・小さな注記・タグ） */
@@ -100,6 +113,8 @@ export interface PillFull {
   rows: PillRow[];
   reasonNote: string | null;
   months: PillMonth[];
+  /** 供給元の 6 行（#412。PillLoad.sources が無ければ空） */
+  sources: PillSourceRow[];
   /**
    * カレンダー期限切れの警告の文（headerModel.calendarWarning。期限内・板なしは null）。前提の一覧（金利・評価時刻・
    * カレンダー）は設定の末尾の「前提」にあるのでポップオーバーには出さない（#279 V-06）
@@ -172,6 +187,7 @@ function pillTags(header: HeaderModel | null, month: HeaderMonthView | undefined
   if (header.calendarWarning !== null) {
     tags.push(tag('calendar', 'カレンダー期限切れ', true, '期限切れ'));
   }
+  if (load.sources?.mismatch) tags.push(tag('mismatch', '供給元の食い違い', true, '食い違い'));
   if (month) {
     if (month.noForward) tags.push(tag('noForward', 'F なし', true));
     if (month.noAtm) tags.push(tag('noAtm', 'ATM なし', true));
@@ -209,12 +225,14 @@ function fullModel(header: HeaderModel | null, curId: string | null, load: PillL
         ...(load.error.reload && { reload: true as const }),
       }
     : null;
+  const sources = load.sources ? [...load.sources.rows] : [];
   if (!header) {
     return {
       notice: boardNoticeText(false, load.loading, load.error, null),
       rows: [],
       reasonNote: null,
       months: [],
+      sources,
       calendarWarning: null,
       hint: null,
       loaderNote,
@@ -267,6 +285,7 @@ function fullModel(header: HeaderModel | null, curId: string | null, load: PillL
       atm: m.atm,
       noAtm: m.noAtm,
     })),
+    sources,
     calendarWarning: header.calendarWarning,
     hint: ASSUMPTION_HINT_TEXT,
     loaderNote,

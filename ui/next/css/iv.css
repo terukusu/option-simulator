@@ -333,6 +333,16 @@
   font-family: var(--mono);
 }
 
+/* 「今」の点と過去の系列の供給元が違うときの注記（#412。警告は凡例の後にその場で） */
+.iv-src-note {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0 var(--sp-3) 6px;
+  color: var(--warn);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
 @container (max-width: 419.98px) {
   .iv-legend {
     gap: 8px;
