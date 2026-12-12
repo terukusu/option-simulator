@@ -2,7 +2,7 @@
 
 - 状態: 採択
 - 日付: 2026-10-19
-- 関連: #154、`docs/data-sources.md`、`docs/design.md` 4 章・7.1・7.4・13.1 K5・K8
+- 関連: #154、`docs/data-sources.md`、`docs/design.md` 4 章・7.1・7.4・13.1 K5・K8。領域ごとの値への拡張は [ADR-0015](adr-0015-data-source-per-domain.md)（#412）
 
 ## 背景
 
@@ -35,4 +35,5 @@
 
 - 良い点: optionchan が使えなくなっても、気配を書き出せる API があれば同じ画面が動く。供給元を足すときの作業が「気配を中立のデータ形式にする写像」とアダプタの実装だけになる。optionchan の挙動・費用は変わらない
 - 悪い点: IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）は optionchan の表に依存したままで、他の供給元では 503（IV 推移・追証マップの過去の点が出ない）
+- 追補（2026-12-12、#412）: 1 つの `DATA_SOURCE` で 8 関数をまとめて選ぶ形を、領域ごとの `DATA_SOURCE_<領域>`（`none` あり）に広げた。この ADR の決定（口・板の契約・中立の気配の一覧）は変えない（[ADR-0015](adr-0015-data-source-per-domain.md)）
 - 残り: kabu ステーション API の条件の解釈（オーナー判断・証券会社への確認）。条件に合う証券会社のアダプタ、清算値モード（J-Quants）は別 Issue で

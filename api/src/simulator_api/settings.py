@@ -282,6 +282,34 @@ _AI_LIMIT_RE = re.compile(r"^[0-9]{1,2}(?:\.[0-9]{1,2})?$")
 # 供給元（DATA_SOURCE の値）。値 → 実装の表は sources.py の BUILDERS
 # （docs/data-sources.md「API の供給元のアダプタ」。#154）
 DATA_SOURCES = ("bigquery", "file", "quotes")
+# 領域ごとの供給元（#412・docs/adr-0015-data-source-per-domain.md）。領域 = 同じ時点・同じ定義で揃っていないと計算が
+# 崩れる単位。値 → 部品の表は sources.py の PARTS、領域 → DataSource の関数は sources.DOMAIN_METHODS
+DOMAINS = ("chain", "calendar", "iv", "daily", "bars", "jscc")
+DOMAIN_ENV = {d: f"DATA_SOURCE_{d.upper()}" for d in DOMAINS}  # 領域の環境変数（無い・空なら DATA_SOURCE から）
+DOMAIN_KINDS: dict[str, tuple[str, ...]] = {
+    "chain": ("bigquery", "file", "quotes", "none"),
+    "calendar": ("bigquery", "file", "none"),
+    "iv": ("bigquery", "none"),
+    "daily": ("bigquery", "none"),
+    "bars": ("bigquery", "none"),
+    "jscc": ("bigquery", "none"),
+}
+# DATA_SOURCE の値 → 6 領域の値（領域の環境変数が無いときの既定。今の DATA_SOURCE と同じ応答になる対応）
+LEGACY_DOMAINS: dict[str, dict[str, str]] = {
+    "bigquery": dict.fromkeys(DOMAINS, "bigquery"),
+    "file": {**dict.fromkeys(DOMAINS, "none"), "chain": "file"},
+    "quotes": {**dict.fromkeys(DOMAINS, "none"), "chain": "quotes", "calendar": "file"},
+}
+# /api/sources の since（kind が bigquery のときの、要求できる範囲の下限。データの実際の始まりではない）。
+# bigquery 以外・分からない領域は None
+DOMAIN_SINCE: dict[str, str | None] = {
+    "chain": None,
+    "calendar": None,
+    "iv": ATM_IV_EPOCH_ISO[:10],
+    "daily": ATM_IV_EPOCH_ISO[:10],
+    "bars": ATM_IV_EPOCH_ISO[:10],
+    "jscc": JSCC_MIN_DATE_ISO,
+}
 
 
 @dataclass(frozen=True)
@@ -293,13 +321,27 @@ class Settings:
     maximum_bytes_billed: int = MAX_BYTES_BILLED_LIMIT
     chain_file: Path | None = None
     quotes_file: Path | None = None  # DATA_SOURCE=quotes の気配の一覧（中立の形。quotes.py）
-    calendar_file: Path | None = None  # DATA_SOURCE=quotes の取引カレンダー（/api/calendar と同じ形の JSON）
+    calendar_file: Path | None = None  # chain=quotes・calendar=file の取引カレンダー（/api/calendar と同じ形の JSON）
     static_dir: Path | None = None
+    # 領域ごとの上書き（(領域, 値) の組。DATA_SOURCE_<領域>。#412）。無い領域は DATA_SOURCE の対応表の値
+    domain_overrides: tuple[tuple[str, str], ...] = ()
+
+    def sources(self) -> dict[str, str]:
+        """6 領域の値（DOMAINS の順）。DATA_SOURCE の対応表（LEGACY_DOMAINS）に上書きを重ねる"""
+        out = dict(LEGACY_DOMAINS[self.data_source])
+        out.update(self.domain_overrides)
+        return {d: out[d] for d in DOMAINS}
 
     def __post_init__(self):
         if self.data_source not in DATA_SOURCES:
             raise ValueError("DATA_SOURCE は " + " / ".join(DATA_SOURCES) + " のどれか")
-        if self.data_source == "bigquery" and not _PROJECT_RE.match(self.project):
+        for d, kind in self.domain_overrides:
+            if d not in DOMAINS:
+                raise ValueError("領域は " + " / ".join(DOMAINS) + " のどれか")
+            if kind not in DOMAIN_KINDS[d]:
+                raise ValueError(f"{DOMAIN_ENV[d]} は " + " / ".join(DOMAIN_KINDS[d]) + " のどれか")
+        src = self.sources()
+        if "bigquery" in src.values() and not _PROJECT_RE.match(self.project):
             raise ValueError("GCP_PROJECT の形式が不正")
         if not _DATASET_RE.match(self.dataset):
             raise ValueError("BQ_DATASET の形式が不正")
@@ -309,17 +351,29 @@ class Settings:
             raise ValueError("MAX_BYTES_BILLED は整数のバイト数")
         if not 0 < self.maximum_bytes_billed <= MAX_BYTES_BILLED_LIMIT:
             raise ValueError("MAX_BYTES_BILLED は 1〜536870912（512 MiB）のバイト数")
-        if self.data_source == "file" and self.chain_file is None:
-            raise ValueError("DATA_SOURCE=file には CHAIN_FILE が必要")
-        if self.data_source == "quotes" and (self.quotes_file is None or self.calendar_file is None):
-            raise ValueError("DATA_SOURCE=quotes には QUOTES_FILE と CALENDAR_FILE が必要")
+        # 文の変数名: 上書きが無ければ今と同じ DATA_SOURCE、あれば領域の変数
+        chain_var = DOMAIN_ENV["chain"] if any(d == "chain" for d, _ in self.domain_overrides) else "DATA_SOURCE"
+        cal_var = DOMAIN_ENV["calendar"] if any(d == "calendar" for d, _ in self.domain_overrides) else "DATA_SOURCE"
+        if src["chain"] == "file" and self.chain_file is None:
+            raise ValueError(f"{chain_var}=file には CHAIN_FILE が必要")
+        if src["chain"] == "quotes" and (self.quotes_file is None or self.calendar_file is None):
+            raise ValueError(f"{chain_var}=quotes には QUOTES_FILE と CALENDAR_FILE が必要")
+        if src["calendar"] == "file" and self.calendar_file is None:
+            raise ValueError(f"{cal_var}=file には CALENDAR_FILE が必要")
 
 
 def from_env(env=None) -> Settings:
     env = os.environ if env is None else env
-    source = env.get("DATA_SOURCE") or "bigquery"
+    source = (env.get("DATA_SOURCE") or "").strip() or "bigquery"  # 領域の変数と同じく前後の空白は落とす
+    if source not in DATA_SOURCES:
+        # GCP_PROJECT の要否より先に本当の原因を出す（入力値は文に入れない）
+        raise ValueError("DATA_SOURCE は " + " / ".join(DATA_SOURCES) + " のどれか")
     kwargs: dict = {"data_source": source}
-    if source == "bigquery":
+    overrides = tuple((d, v) for d in DOMAINS if (v := (env.get(DOMAIN_ENV[d]) or "").strip()))
+    if overrides:
+        kwargs["domain_overrides"] = overrides
+    resolved = {**LEGACY_DOMAINS[source], **dict(overrides)}
+    if "bigquery" in resolved.values():
         project = env.get("GCP_PROJECT", "")
         if not project:
             raise RuntimeError("環境変数 GCP_PROJECT（BigQuery のプロジェクト ID）が必要")

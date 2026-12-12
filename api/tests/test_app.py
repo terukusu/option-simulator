@@ -176,6 +176,65 @@ def test_healthz_does_not_touch_bigquery():
     assert runner.calls == []
 
 
+# ---- /api/sources（#412） ----
+
+def test_sources_default_all_bigquery():
+    client, runner, _ = make()
+    res = client.get("/api/sources?foo=1")  # 知らないパラメータは無視
+    assert res.status_code == 200
+    assert res.headers["Content-Type"] == "application/json; charset=utf-8"
+    assert res.headers["Cache-Control"] == "no-cache"
+    assert "ETag" not in res.headers
+    assert_security_headers(res)
+    obj = json.loads(res.data)
+    assert obj == {"schema_version": 1, "domains": {
+        "chain": {"kind": "bigquery", "since": None},
+        "calendar": {"kind": "bigquery", "since": None},
+        "iv": {"kind": "bigquery", "since": "2010-01-01"},
+        "daily": {"kind": "bigquery", "since": "2010-01-01"},
+        "bars": {"kind": "bigquery", "since": "2010-01-01"},
+        "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}
+    assert list(obj["domains"]) == list(st.DOMAINS)
+    gz = client.get("/api/sources", headers={"Accept-Encoding": "gzip"})
+    assert gz.headers["Content-Encoding"] == "gzip" and gzip.decompress(gz.data) == res.data
+    assert runner.calls == []  # BigQuery に触れない
+
+
+def test_sources_mixed(tmp_path):
+    cfg = st.Settings(project="example-project", quotes_file=tmp_path / "q.json", calendar_file=tmp_path / "c.json",
+                      domain_overrides=(("chain", "quotes"), ("calendar", "none"), ("iv", "none"),
+                                        ("daily", "none"), ("bars", "none"), ("jscc", "bigquery")))
+    client, runner, _ = make(cfg=cfg)
+    obj = client.get("/api/sources").get_json()
+    none = {"kind": "none", "since": None}
+    assert obj["domains"] == {"chain": {"kind": "quotes", "since": None}, "calendar": none, "iv": none,
+                              "daily": none, "bars": none, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}
+    assert runner.calls == []
+    # ファイルのパス・プロジェクトは返さない
+    text = client.get("/api/sources").get_data(as_text=True)
+    assert str(tmp_path) not in text and "example-project" not in text
+
+
+def test_startup_logs_resolved_domains(tmp_path, capsys):
+    cfg = st.Settings(project="example-project", chain_file=tmp_path / "secret-path.json",
+                      domain_overrides=(("chain", "file"), ("jscc", "none")))
+    make(cfg=cfg)
+    out = capsys.readouterr().out
+    rec = [json.loads(line) for line in out.splitlines() if '"data_sources"' in line]
+    assert len(rec) == 1 and rec[0]["severity"] == "INFO"
+    assert rec[0]["domains"] == {"chain": "file", "calendar": "bigquery", "iv": "bigquery", "daily": "bigquery",
+                                 "bars": "bigquery", "jscc": "none"}
+    assert "secret-path" not in out and "example-project" not in out  # 種類だけ（パス・プロジェクトは出さない）
+
+
+def test_sources_file_source(tmp_path):
+    cfg = st.Settings(data_source="file", chain_file=tmp_path / "chain.json")
+    obj = create_app(cfg=cfg, ai_cfg=st.AiSettings()).test_client().get("/api/sources").get_json()
+    assert {d: v["kind"] for d, v in obj["domains"].items()} == {
+        "chain": "file", "calendar": "none", "iv": "none", "daily": "none", "bars": "none", "jscc": "none"}
+    assert all(v["since"] is None for v in obj["domains"].values())
+
+
 def test_not_found_has_headers():
     client, _, _ = make()
     res = client.get("/nope")

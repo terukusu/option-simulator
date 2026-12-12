@@ -10,9 +10,13 @@ app.py はここで作った供給元を呼ぶだけ。
 - file: 板の JSON 版 1 をそのまま返す（service.FileChainService。GCP なしで動かす）
 - quotes: 中立の気配の一覧 + 取引カレンダーのファイルから板を組み立てる（service.QuotesFileService・quotes.py）
 
-新しい供給元を足すとき: 下の DataSource を満たすクラスを書き（板は quotes.chain_from_quotes か chain.chain_json で
-版 1 の形にする。無いエンドポイントは Unavailable で 503。JSCC は service.jscc_unavailable(日, "no_source")）、
-settings.DATA_SOURCES と BUILDERS に名前を足す。
+領域ごとの供給元（#412・docs/adr-0015-data-source-per-domain.md）: 6 領域（settings.DOMAINS）それぞれに
+DATA_SOURCE_<領域> で値を選べる。上書きが無ければ今の BUILDERS[DATA_SOURCE]（一括の値。経路を変えない）、
+あれば Composite（領域 → 値 → 部品の表 PARTS）。bigquery の領域が複数あっても BigQueryRunner・ChainService は 1 つ。
+
+新しい供給元を足すとき: 下の DataSource を満たすクラス（その領域の関数だけでよい）を書き（板は
+quotes.chain_from_quotes か chain.chain_json で版 1 の形にする。無いエンドポイントは Unavailable で 503。JSCC は
+service.jscc_unavailable(日, "no_source")）、settings.DOMAIN_KINDS と PARTS に名前を足す。
 """
 
 import time
@@ -22,7 +26,16 @@ from typing import Protocol
 from . import atm_iv, bq, jscc, option_bars
 from . import settings as st
 from .atm_iv import AtmIvRequest
-from .service import ChainResult, ChainService, FileChainService, Payload, QuotesFileService
+from .service import (
+    CalendarFileService,
+    ChainResult,
+    ChainService,
+    FileChainService,
+    NoSource,
+    Payload,
+    QuotesFileService,
+    encode_payload,
+)
 
 
 class DataSource(Protocol):
@@ -80,13 +93,107 @@ def _quotes(cfg: st.Settings, runner, clock, monotonic) -> DataSource:
     return QuotesFileService(cfg.quotes_file, cfg.calendar_file, clock)
 
 
-# DATA_SOURCE の値 → 実装（キーは settings.DATA_SOURCES と同じ。tests/test_sources.py が検査）
+# DATA_SOURCE の値 → 実装（一括の値。領域の上書きが無いとき。キーは settings.DATA_SOURCES と同じ。
+# tests/test_sources.py が検査。上書きありの PARTS と同じ応答になることも検査）
 BUILDERS: dict[str, Builder] = {"bigquery": _bigquery, "file": _file, "quotes": _quotes}
+
+
+# 領域 → その領域が受け持つ DataSource の関数（8 関数が漏れなく重複なく 1 領域に。tests/test_sources.py が検査）
+DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
+    "chain": ("chain",),
+    "calendar": ("calendar",),
+    "iv": ("atm_iv",),
+    "daily": ("atm_daily",),
+    "bars": ("future_bars", "option_bars"),
+    "jscc": ("jscc_scenarios", "jscc_factors"),
+}
+
+
+class _Shared:
+    """Composite を作る間だけの共有の部品（bigquery の ChainService は最初に要った時に 1 回だけ作る）"""
+
+    def __init__(self, cfg: st.Settings, runner, clock, monotonic):
+        self.cfg, self.runner, self.clock, self.monotonic = cfg, runner, clock, monotonic
+        self._bq: DataSource | None = None
+
+    def bigquery(self) -> DataSource:
+        if self._bq is None:
+            self._bq = _bigquery(self.cfg, self.runner, self.clock, self.monotonic)
+        return self._bq
+
+
+PartBuilder = Callable[[_Shared], object]
+
+# 領域 → 値 → 部品（キーは settings.DOMAINS・DOMAIN_KINDS と同じ。tests/test_sources.py が検査）。部品はその領域の
+# 関数（DOMAIN_METHODS）を持つもの
+PARTS: dict[str, dict[str, PartBuilder]] = {
+    "chain": {
+        "bigquery": lambda s: s.bigquery(),
+        "file": lambda s: FileChainService(s.cfg.chain_file),
+        "quotes": lambda s: QuotesFileService(s.cfg.quotes_file, s.cfg.calendar_file, s.clock),
+        "none": lambda s: NoSource(),
+    },
+    "calendar": {
+        "bigquery": lambda s: s.bigquery(),
+        "file": lambda s: CalendarFileService(s.cfg.calendar_file),
+        "none": lambda s: NoSource(),
+    },
+    **{d: {"bigquery": lambda s: s.bigquery(), "none": lambda s: NoSource()} for d in ("iv", "daily", "bars", "jscc")},
+}
+
+
+class Composite:
+    """領域ごとの部品を束ねた供給元（#412）。各関数はその領域の部品に渡すだけ"""
+
+    def __init__(self, parts: dict[str, object]):
+        self.parts = parts  # 領域 → 部品
+
+    def chain(self) -> ChainResult:
+        return self.parts["chain"].chain()
+
+    def calendar(self) -> Payload:
+        return self.parts["calendar"].calendar()
+
+    def atm_iv(self, req: atm_iv.AtmIvRequest) -> Payload:
+        return self.parts["iv"].atm_iv(req)
+
+    def atm_daily(self) -> Payload:
+        return self.parts["daily"].atm_daily()
+
+    def future_bars(self, req: AtmIvRequest) -> Payload:
+        return self.parts["bars"].future_bars(req)
+
+    def option_bars(self, req: option_bars.OptionBarsRequest) -> Payload:
+        return self.parts["bars"].option_bars(req)
+
+    def jscc_scenarios(self, req: jscc.JsccRequest) -> Payload:
+        return self.parts["jscc"].jscc_scenarios(req)
+
+    def jscc_factors(self, req: jscc.FactorRequest) -> Payload:
+        return self.parts["jscc"].jscc_factors(req)
 
 
 def build(cfg: st.Settings, runner=None, clock=None, monotonic=None) -> DataSource:
     """設定の供給元を作る。runner は bigquery の偽の runner（テスト用。省略時は設定の BigQuery）"""
-    builder = BUILDERS.get(cfg.data_source)
-    if builder is None:
-        raise ValueError("未知の DATA_SOURCE")
-    return builder(cfg, runner, clock, monotonic or time.monotonic)
+    monotonic = monotonic or time.monotonic
+    if not cfg.domain_overrides:
+        # 領域の上書きが無い = 今の一括の値（本番の経路）
+        builder = BUILDERS.get(cfg.data_source)
+        if builder is None:
+            raise ValueError("未知の DATA_SOURCE")
+        return builder(cfg, runner, clock, monotonic)
+    shared = _Shared(cfg, runner, clock, monotonic)
+    return Composite({d: PARTS[d][kind](shared) for d, kind in cfg.sources().items()})
+
+
+def sources_json(cfg: st.Settings) -> dict:
+    """/api/sources の本文（#412）。領域ごとの値と取れる期間の始まり（bigquery のときだけ。他は null）。
+    設定だけから作る（BigQuery・ファイルに触れない。パス・プロジェクトは返さない）"""
+    return {"schema_version": 1,
+            "domains": {d: {"kind": kind, "since": st.DOMAIN_SINCE[d] if kind == "bigquery" else None}
+                        for d, kind in cfg.sources().items()}}
+
+
+def sources_payload(cfg: st.Settings) -> Payload:
+    """/api/sources の応答（他のエンドポイントと同じ詰め方。ETag なし）"""
+    return encode_payload(sources_json(cfg))
