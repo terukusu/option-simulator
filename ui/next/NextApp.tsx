@@ -884,6 +884,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         board: chain,
         calendar: state.calendar,
         jsccDate: c.jsccDate,
+        settlementBoard: chain?.reason === 'settlement',
         jsccKeys: c.jsccKeys,
         jscc: c.jscc,
         jsccFactors: c.jsccFactors,
@@ -927,6 +928,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
           jscc: jsccOn,
         },
         boardSource: chain?.source ?? null,
+        settlementDate: chain?.settlementDate ?? null,
         mismatches,
       }),
       mismatch: mismatches.length > 0,
@@ -1310,6 +1312,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
               eff={shell.smileEff ? c.smileEffBase : null}
               scenario={shell.smileEff ? c.smileEffScenario : null}
               unit={c.metrics.unit}
+              spreadless={c.spreadless}
               dispatch={dispatch}
               onAdd={onMarketAdd}
               marketSeg={seg}

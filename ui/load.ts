@@ -18,7 +18,7 @@ import {
   loadCalendarJson,
   normalizeChain,
 } from '../data';
-import type { LoadErrorView } from './state';
+import type { ChainOrigin, LoadErrorView } from './state';
 import { AUTH_EXPIRED_TEXT } from './view/reloadPage';
 
 /** 読み込みエラーで出す明細の最大件数 */
@@ -44,6 +44,15 @@ export const JSCC_FIXTURE_ENDPOINT = '/fixtures/jscc_scenarios';
  */
 export function jsccFactorsEndpointOf(jsccEndpoint: string): string {
   return jsccEndpoint === JSCC_FIXTURE_ENDPOINT ? '/fixtures/jscc_factors' : '/api/jscc_factors';
+}
+
+/**
+ * 保存した最後の板の出どころ（#412・#415）: 清算値の板（reason settlement）は settlement、保存したときの名前が API なら api、
+ * それ以外は dev の合成の板（保存の形式は変えない）
+ */
+export function savedOrigin(chain: { reason: string }, label: string): ChainOrigin {
+  if (chain.reason === 'settlement') return 'settlement';
+  return label === API_LABEL ? 'api' : 'fixture';
 }
 
 /** 保存した最後の板で表示しているときのデータ元の表示（#23） */
@@ -95,6 +104,37 @@ export async function loadBoardFromUrl(url: string, signal?: AbortSignal): Promi
 /** API（`/api/chain`）から最新の板を読む。 */
 export async function loadBoardFromApi(signal?: AbortSignal): Promise<LoadedBoard> {
   return board(await createBigQueryAdapter().loadChain(signal ? { signal } : {}));
+}
+
+/** 清算値の板（#415）の API（JSCC の領域。今の板が取れないときだけ読む） */
+export const SETTLEMENT_ENDPOINT = '/api/settlement_chain';
+/** dev サーバーの合成の清算値の板の名前（`/fixtures/settlement_chain.json`。DEV_SETTLEMENT=1 のときだけ配る） */
+export const SETTLEMENT_FIXTURE = 'settlement_chain';
+
+/**
+ * 清算値の板の読み先（#415）: API の板（origin api）が取れないときは /api/settlement_chain、dev の合成の板が取れないときは
+ * dev サーバーの合成の清算値の板。ほか（ファイル選択など）は読まない（null）
+ */
+export function settlementUrlOf(isDev: boolean, origin: string): string | null {
+  if (origin === 'api') return SETTLEMENT_ENDPOINT;
+  if (isDev && origin === 'fixture') return fixtureUrl(SETTLEMENT_FIXTURE);
+  return null;
+}
+
+/**
+ * 清算値の板を読む（#415）。API は `/api/chain` と同じ作法（`cache: 'no-cache'` で ETag の再検証・`redirect: 'manual'` で
+ * ログイン切れ）、dev の合成の板は file アダプタ。検証は同じ。reason が settlement でない板は不正として拒否する
+ */
+export async function loadSettlementBoard(url: string, signal?: AbortSignal): Promise<LoadedBoard> {
+  const opts = signal ? { signal } : {};
+  const json =
+    url === SETTLEMENT_ENDPOINT
+      ? await createBigQueryAdapter({ endpoint: url }).loadChain(opts)
+      : await createFileAdapter({ url }).loadChain(opts);
+  if (json.reason !== 'settlement') {
+    throw new ChainLoadError('清算値の板の JSON が不正', ['$.reason: settlement でない']);
+  }
+  return board(json);
 }
 
 /** API（`/api/calendar`）から取引カレンダーの版を読む（検証済み。失敗は ChainLoadError か AbortError）。 */

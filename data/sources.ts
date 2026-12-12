@@ -5,7 +5,8 @@
  * - 検証（validateSourcesJson）は例外を投げない。壊れた応答は全領域 unknown、知らない kind はその領域だけ unknown
  * - 読み込み（loadSourcesJson）も AbortError 以外を投げない。404・503・ログイン切れ（302）・通信の失敗・JSON でない →
  *   全領域 unknown（画面は止まらない。名乗りが「不明」になるだけ）
- * - 画面での名乗り（SourceName）は API の kind に、ブラウザが実際に読んだ出どころ（dev の合成・ファイル選択・同梱の版）を足したもの
+ * - 画面での名乗り（SourceName）は API の kind に、ブラウザが実際に読んだ出どころ（dev の合成・ファイル選択・同梱の版・清算値の板）を
+ *   足したもの
  */
 
 import type { FetchLike } from './adapter';
@@ -18,8 +19,11 @@ export type DomainId = (typeof DOMAIN_IDS)[number];
 /** API の kind（unknown = 読めない・知らない値） */
 export type SourceKind = 'bigquery' | 'file' | 'quotes' | 'none' | 'unknown';
 
-/** 画面での名乗り（API の kind + ブラウザが読んだ出どころ: dev の合成・ファイル選択の板・同梱のカレンダー） */
-export type SourceName = SourceKind | 'synthetic' | 'local_file' | 'bundled';
+/**
+ * 画面での名乗り（API の kind + ブラウザが読んだ出どころ: dev の合成・ファイル選択の板・同梱のカレンダー・JSCC の清算値段から
+ * 作った板 = jscc_settlement（#415。板の領域だけ））
+ */
+export type SourceName = SourceKind | 'synthetic' | 'local_file' | 'bundled' | 'jscc_settlement';
 
 export interface DomainSource {
   kind: SourceKind;

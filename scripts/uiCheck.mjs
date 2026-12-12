@@ -276,6 +276,11 @@
 //                                          手入力のダイアログ（F・評価時刻の欄つき）・F 38,000 と put の売り 1 本（IV 空欄）を入れた画面の
 //                                          縦・横 0px・損益グラフの線・指標の値・確認の 1 行の逆算の IV、深い ITM の put（IV 1・建値 5）の
 //                                          エラーを測る（--flows にも入る）
+//   --settlement                           #415: 板を返さない dev の応答（/fixtures/latest.json を 404）と合成の清算値の板
+//                                          （/fixtures/settlement_chain.json。scripts/synthBoard.ts の buildSettlementChainJson）で開き、
+//                                          ブラウザの時計を清算値段の日の翌営業日の昼に止めて、4 幅で縦・横 0px・市場ピルの
+//                                          「前営業日の清算値」のタグ・足 2 本の損益グラフの線・スマイルの曲線を測る。360 幅で時計を
+//                                          清算値段の日の 16:30 にすると「当日の清算値」（--flows にも入る）
 //   --quotes-only                          #272: 気配だけの板（scripts/synthBoard.ts の quotesOnlyChainJson。気配の IV・データ元のグリーク・
 //                                          ATM の表示・約定・日経平均が null）で開く。newContext で作る画面の /fixtures/latest.json を
 //                                          差し替える（322 行の板の差し替えは後から登録するのでそちらが優先）。IV 推移の「今」の印は
@@ -351,6 +356,7 @@ const known = new Set([
   '--smile-act',
   '--loss-rail',
   '--no-board',
+  '--settlement',
 ]);
 for (const a of args) {
   if (a.startsWith('--') && !known.has(a)) {
@@ -388,6 +394,7 @@ const zoomOnly = flag('--zoom');
 const smileActOnly = flag('--smile-act');
 const lossRailOnly = flag('--loss-rail');
 const noBoardOnly = flag('--no-board');
+const settlementOnly = flag('--settlement');
 if (zoomOnly && (flows || landOnly || parts)) {
   // 拡大の状態はほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#328）
   console.error('--zoom は --flows・--land・--parts と一緒に使えない');
@@ -7822,6 +7829,78 @@ async function routeNoBoard(target) {
   await target.route('**/fixtures/latest.json', (route) =>
     route.fulfill({ status: 404, body: '' }),
   );
+  // 清算値の板（#415）も無い（dev サーバーを DEV_SETTLEMENT=1 で起こしていても板なしで開く）
+  await target.route('**/fixtures/settlement_chain.json', (route) =>
+    route.fulfill({ status: 404, body: '' }),
+  );
+}
+
+/** #415: 板は 404、清算値の板は合成の fixture（fixtures/synthetic/settlement_chain.json。npm run fixtures が作る） */
+const SETTLEMENT_PATH = 'fixtures/synthetic/settlement_chain.json';
+async function routeSettlement(target) {
+  const body = readFileSync(join(root, SETTLEMENT_PATH), 'utf8');
+  await target.route('**/fixtures/latest.json', (route) =>
+    route.fulfill({ status: 404, body: '' }),
+  );
+  await target.route('**/fixtures/settlement_chain.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body }),
+  );
+}
+
+/**
+ * #415 今の板が取れないときの清算値の板（--settlement。--flows にも入る）: 4 幅で、板 404 + 合成の清算値の板・足 2 本（twoLegs）
+ * で開き、ブラウザの時計を清算値段の日の翌営業日 12:00 JST に止めて (1) 市場ピルが ready・aria-label に「前営業日の清算値」
+ * （PC 幅は要約の文字にも）、(2) 損益グラフの線 1 本以上、(3) スマイルの曲線（d が空でない）、(4) 縦・横 0px を測る。
+ * 360 幅だけ時計を清算値段の日の 16:30 にして「当日の清算値」も確かめる
+ */
+async function settlementAll() {
+  const json = JSON.parse(readFileSync(join(root, SETTLEMENT_PATH), 'utf8'));
+  const d = json.settlement_date;
+  const day = new Date(`${d}T00:00:00Z`).getUTCDay();
+  // 翌営業日（土日だけ飛ばす。合成の日は休業日の前ではない）
+  const next = new Date(Date.parse(`${d}T12:00:00+09:00`) + (day === 5 ? 3 : 1) * 86_400_000);
+  const cases = [
+    ...SIZES.map(([w, h]) => ({ w, h, at: next, want: '前営業日の清算値' })),
+    { w: 360, h: 780, at: new Date(`${d}T16:30:00+09:00`), want: '当日の清算値' },
+  ];
+  for (const { w, h, at, want } of cases) {
+    const vp = { width: w, height: h };
+    const tag = `#415 清算値の板 ${w}x${h}（${want}）`;
+    const phoneSize = w <= PHONE_MAX;
+    const ctx = await newContext(vp, { [PREFS_KEY]: prefsText('dark'), [WORKSPACE_KEY]: twoLegs });
+    await routeSettlement(ctx);
+    const page = await ctx.newPage();
+    await page.clock.setFixedTime(at);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    const pill = await page.getAttribute('.pill', 'data-state').catch(() => null);
+    const label = (await page.getAttribute('.pill button', 'aria-label').catch(() => null)) ?? '';
+    const text = ((await page.textContent('.pill button').catch(() => null)) ?? '').trim();
+    check(
+      `${tag} 市場ピルは ready・タグ「${want}」（${label}）`,
+      pill === 'ready' && label.includes(want) && (phoneSize || text.includes(want)),
+      text,
+    );
+    await settleMotion(page);
+    const paths = await page.locator('section.stage path.ln').count();
+    check(`${tag} 損益グラフの線 ${paths} 本`, paths >= 1);
+    if (w < 1200) await setShell(page, 'smile', phoneSize ? 'full' : 'peek');
+    if (w < 1200) await smileTab(page);
+    const curve = await page
+      .evaluate(() =>
+        [...document.querySelectorAll('section.smile .smile-month:not(.inactive) path.curve')].some(
+          (p) => (p.getAttribute('d') ?? 'M0 0').length > 8,
+        ),
+      )
+      .catch(() => false);
+    check(`${tag} スマイルの曲線`, curve);
+    const ok = await report(page, tag, w, h, `settlement-${w}`);
+    check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+    if (!ok) failed = true;
+    await ctx.close();
+  }
 }
 
 /** 板なしで手入力の足を入れる OP の限月（端末の今の約 2 か月後。評価時刻の既定 = 今より後の SQ） */
@@ -7965,6 +8044,8 @@ async function runFlows() {
   for (const vp of [phone, pc]) await shapesFlows(vp);
   // #411 板が無いときも手入力で始める（--no-board だけでも流せる）
   await noBoardAll();
+  // #415 今の板が取れないときの清算値の板（--settlement だけでも流せる）
+  await settlementAll();
   // #318 画像から建玉を読み取る（--import だけでも流せる）
   await importAll();
 
@@ -22464,6 +22545,8 @@ try {
     await backTermLook();
   } else if (noBoardOnly && !parts) {
     await noBoardAll();
+  } else if (settlementOnly && !parts) {
+    await settlementAll();
   } else if (flows) await runFlows();
   else await measureAll();
 } finally {

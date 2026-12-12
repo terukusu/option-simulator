@@ -110,7 +110,8 @@ LEG = Obj({
 # held（作業中のタブが保有のときだけ true）・other_held（ほかの保有の数。1 以上のときだけ）は #302 で足した任意のキー
 POSITION = Obj({"legs": Arr(LEG, MAX_LEGS), "held": TrueOnly(), "other_held": Num(1, 200, integer=True)},
                frozenset({"held", "other_held"}))
-SNAPSHOT = Obj({"snapshot_at": INSTANT, "source": Enum(("bigquery", "file", "synthetic", "manual")),
+# source の settlement は清算値の板（JSCC の清算値段から作った前営業日の板。#415）
+SNAPSHOT = Obj({"snapshot_at": INSTANT, "source": Enum(("bigquery", "file", "synthetic", "manual", "settlement")),
                 "delayed_minutes": Num(0, 60, integer=True)})
 # dx_yen・skew_pt・beta・iv_mode は #135 で足した任意のキー（iv_mode が relative なら iv_shift_pt は %）
 SCENARIO = Obj({"days": Num(0, 400), "iv_shift_pt": Num(-100, 100), "x_range": Arr(POS, 2, fixed=True),

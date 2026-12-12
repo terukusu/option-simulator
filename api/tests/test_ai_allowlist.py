@@ -389,6 +389,23 @@ def test_held_keys_ok_and_optional():
     assert set(parse(ai_body()).context["position"]) == {"legs"}
 
 
+@pytest.mark.parametrize("source", ["bigquery", "file", "synthetic", "manual", "settlement"])
+def test_snapshot_source_values_ok(source):
+    """#415 AC9: 清算値の板（settlement）を含む板の出どころは通る"""
+    body = ai_body()
+    body["context"]["snapshot"]["source"] = source
+    assert parse(body).context["snapshot"]["source"] == source
+
+
+@pytest.mark.parametrize("source", ["jscc_settlement", "settled", "Settlement", ""])
+def test_snapshot_source_unknown_rejected(source):
+    """#415 AC9: 知らない値は enum で拒否（中継は 400）"""
+    body = ai_body()
+    body["context"]["snapshot"]["source"] = source
+    e = bad(body)
+    assert (e.path, e.reason) == ("context.snapshot.source", "enum")
+
+
 @pytest.mark.parametrize("name,fn,path,reason", CASES, ids=[c[0] for c in CASES])
 def test_rejected(name, fn, path, reason):
     e = bad(mutate(fn))

@@ -6,6 +6,7 @@
  *   ATM は今の基準。F の ± は全文だけ。スマホは短縮形（`HH:mm` + 最も重い警告のタグ 1 つの短い形）
  * - 全文（ポップオーバー）: 旧 Header の全部 + 供給元の 6 行（#412。PillLoad.sources）+ 前提の ⓘ の文 + 表示中（loaderNote）+ 失敗の詳細
  * - 供給元の食い違い（#412。data/sourceMismatch.ts）が 1 つ以上ならタグ `供給元の食い違い`（カレンダー期限切れの次。警告）
+ * - 清算値の板（#415）はタグ `前営業日の清算値`（当日分は `当日の清算値`。古い板の次。警告。短縮形 `清算値`）。reason のタグは出さない
  */
 
 import type { ManualMarket } from '../../data';
@@ -13,6 +14,7 @@ import type { LoadErrorView } from '../state';
 import type { HeaderModel, HeaderMonthView, ReferenceView } from './header';
 import { MANUAL_PILL_CLOCK, MANUAL_PILL_TIME, manualPillValues } from './manualMarket';
 import { boardNoticeText } from './notices';
+import { SETTLEMENT_TAG_SHORT } from './settlement';
 import type { PillSourceRow } from './sources';
 
 export type PillState = 'loading' | 'failed' | 'ready' | 'none';
@@ -21,6 +23,7 @@ export type PillTagKey =
   | 'loading'
   | 'failed'
   | 'boardStale'
+  | 'settlement'
   | 'calendar'
   | 'mismatch'
   | 'noForward'
@@ -35,6 +38,7 @@ export const PILL_TAG_ORDER: readonly PillTagKey[] = [
   'loading',
   'failed',
   'boardStale',
+  'settlement',
   'calendar',
   'mismatch',
   'noForward',
@@ -184,6 +188,10 @@ function pillTags(header: HeaderModel | null, month: HeaderMonthView | undefined
   if (load.loading) tags.push(tag('loading', '読み込み中…', false));
   if (load.error) tags.push(tag('failed', '読めない', true));
   if (header.boardStale) tags.push(tag('boardStale', '古い板', true));
+  // 清算値の板（#415）: 前営業日の引けの値であることを警告で出す（reason のタグ「清算値」は重ねない）
+  if (header.settlement !== null) {
+    tags.push(tag('settlement', header.settlement, true, SETTLEMENT_TAG_SHORT));
+  }
   if (header.calendarWarning !== null) {
     tags.push(tag('calendar', 'カレンダー期限切れ', true, '期限切れ'));
   }
@@ -198,7 +206,7 @@ function pillTags(header: HeaderModel | null, month: HeaderMonthView | undefined
       tags.push(tag('futureProxy', '先物で代用', false));
     }
   }
-  tags.push(tag('reason', header.reason, false));
+  if (header.settlement === null) tags.push(tag('reason', header.reason, false));
   return tags;
 }
 
@@ -245,7 +253,9 @@ function fullModel(header: HeaderModel | null, curId: string | null, load: PillL
       v: header.snapshot,
       note: `（${header.delay}）`,
       tags: [
-        { label: header.reason, warn: false },
+        header.settlement === null
+          ? { label: header.reason, warn: false }
+          : { label: header.settlement, warn: true },
         ...(header.boardStale ? [{ label: '古い板', warn: true }] : []),
       ],
     },

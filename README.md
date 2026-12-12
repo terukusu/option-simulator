@@ -223,7 +223,7 @@ IV 推移は ATM IV（30 日固定）、先物推移は日経225 先物（ラー
 毎分取り込んだ板（BigQuery）
         │  読むだけ（書き込まない）
         ▼
-api/（Python 3.13・Flask）  /api/chain・/api/calendar・/api/atm_iv・/api/atm_daily・/api/future_bars・/api/option_bars
+api/（Python 3.13・Flask）  /api/chain・/api/settlement_chain・/api/calendar・/api/atm_iv・/api/atm_daily・/api/future_bars・/api/option_bars
         │  JSON              /api/ai/status・/api/ai/messages（SSE）・/api/ai/read_positions ──中継──▶ Anthropic Claude（AI を有効にしたときだけ）
         ▼
 ブラウザ（TypeScript + Preact）  model/ の純関数で Black-76・IV・F・スマイル・満期損益・シナリオ・グリーク・証拠金
@@ -291,6 +291,7 @@ npm run ui:check -- --parts --max-wraps 0   # 部品の見本で折り返し 0 �
 npm run ui:check -- --flows       # 保存・共有・テーマ・キーボードの手順を pass / fail で出す
 npm run ui:check -- --quotes-only # 気配だけの板（気配の IV・グリーク・ATM の表示・約定・日経平均が無い板）で開いて測る
 npm run ui:check -- --no-board    # 板を返さない dev の応答で開き、手入力（F・評価時刻と足 1 本）で始める手順を測る
+npm run ui:check -- --settlement  # 板を返さない dev の応答と前営業日の清算値の板（合成）で開き、タグ・損益グラフ・スマイルを測る
 npm run ui:check -- --icons       # ボタンのアイコンの項目（大きさ・はみ出し・開閉の印）だけを測る
 npm run ui:check -- --dom <file>  # 要素の tag.class の並びを書き出す（DOM の変化の比較用）
 npm run ui:check -- --shots <dir> # スクリーンショット（合成の板だけ。リポジトリに入れない）。--url <base> で起動中の dev サーバーを使う

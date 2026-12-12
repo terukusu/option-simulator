@@ -208,11 +208,31 @@ interface MarginStateAt {
 
 /**
  * 状態 S（板の時刻 + days 日）の JSCC の基準日と休業日（#393）。JSCC は S の時点で効いているその日のファイルで下限を
- * 判定するので、今の JSCC の計算の基準日（jsccBaseDate(板の時刻)）と同じ規則を S の時刻に当てる（d = 0 なら今と同じ日）
+ * 判定するので、今の JSCC の計算の基準日（jsccBaseDate(板の時刻)）と同じ規則を S の時刻に当てる（d = 0 なら今と同じ日）。
+ * 清算値の板（#415。from = ctx.jsccFrom = 清算値段の日 D の 17:00）は S の時刻を from より前にしない（d = 0 で今と同じ D）
  */
-function floorAt(evalTime: number, days: number, holidays: Holidays): JsccNovFloorBasis | null {
-  const baseDate = jsccBaseDate(evalTime + days * DAY_MS, holidays, null);
+function floorAt(
+  evalTime: number,
+  days: number,
+  holidays: Holidays,
+  from?: number,
+): JsccNovFloorBasis | null {
+  const t = evalTime + days * DAY_MS;
+  const baseDate = jsccBaseDate(from !== undefined && from > t ? from : t, holidays, null);
   return baseDate === null ? null : { baseDate, holidays };
+}
+
+/**
+ * 状態 S（板の時刻 + clampDays の d 日）の JSCC の基準日と休業日。シナリオの点・テール・追証の線が同じ規則で使う
+ * （清算値の板は ctx.jsccFrom を下限にする。#415）
+ */
+export function marginFloorAt(
+  base: PnlBase,
+  scenario: Scenario,
+  holidays: Holidays,
+): JsccNovFloorBasis | null {
+  const { ctx } = base;
+  return floorAt(ctx.evalTime, clampDays(scenario, base.maxDays).days, holidays, ctx.jsccFrom);
 }
 
 function stateAt(base: PnlBase, x: number, scenario: Scenario, holidays: Holidays): MarginStateAt {
@@ -228,7 +248,7 @@ function stateAt(base: PnlBase, x: number, scenario: Scenario, holidays: Holiday
     sc,
     horizonDays,
     marked: marginMarked(ctx.evalTime, days, holidays),
-    floor: floorAt(ctx.evalTime, days, holidays),
+    floor: marginFloorAt(base, scenario, holidays),
   };
 }
 
@@ -541,7 +561,7 @@ export function* marginLineSteps(
     holidays,
   );
   const marked = marginMarked(ctx.evalTime, days, holidays);
-  const floor = floorAt(ctx.evalTime, days, holidays);
+  const floor = marginFloorAt(base, scenario, holidays);
   const premium = premiumSummary(legs, settings);
   const refit =
     factors?.status === 'ok' &&

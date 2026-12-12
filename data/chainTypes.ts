@@ -9,7 +9,11 @@
 /** JSON の版。形を変えたら上げる（file アダプタ・API・fixture で共通） */
 export const SCHEMA_VERSION = 1;
 
-export type ChainReason = 'latest' | 'pre_open' | 'after_close' | 'closed';
+/**
+ * 使える板の判定の結果（7.2）。settlement = JSCC の清算値段から作った前営業日の板（`/api/settlement_chain` だけが返す。
+ * `/api/chain` は返さない。#415・K20）
+ */
+export type ChainReason = 'latest' | 'pre_open' | 'after_close' | 'closed' | 'settlement';
 
 /** 1 つの行使価格の call か put（optionchan なら option_price の 1 行）。欠損は null。 */
 export interface ChainSide {
@@ -72,6 +76,11 @@ export interface ChainJson {
   reason: ChainReason;
   /** データ元の表示用（例 "synthetic"、"bigquery"）。任意 */
   source?: string;
+  /**
+   * 清算値段の日（YYYY-MM-DD。reason が settlement の板だけ。#415）。任意（無ければ snapshot_at の JST の日付）。
+   * 今の必要証拠金の JSCC の基準日はこの日（data/jscc.ts の chainJsccBaseDate）
+   */
+  settlement_date?: string;
   /** 日経平均（夜間は 15:45 で止まる）。値は欠けうる（キーは必須） */
   spot: { price: number | null; price_time: string | null };
   /** 直近四半期のラージ先物 1 本（価格は null 可だが、無いと F は合成先物だけで決まる） */

@@ -6,6 +6,7 @@
 import { type Calendar, type Chain, type ChainMonth, isCalendarExpired } from '../../data';
 import type { AtmBasis } from '../../model';
 import { DASH, fmtDateTime, fmtNum, fmtTime } from './format';
+import { settlementNote, settlementTag } from './settlement';
 
 /** 基準価格の時刻がスナップショットよりこの分以上古ければ「古い」 */
 export const STALE_MINUTES = 30;
@@ -15,6 +16,7 @@ export const REASON_LABEL: Record<Chain['reason'], string> = {
   pre_open: '板寄せ前',
   after_close: '引け後',
   closed: '時間外',
+  settlement: '清算値',
 };
 
 /**
@@ -32,6 +34,8 @@ export function reasonNote(chain: Chain): string | null {
       return `引け後のため、板寄せ前の最後のスナップショット（${at}）を表示`;
     case 'closed':
       return `時間外・休業日、または取り込みの停止のため、最後に使えた板寄せ前のスナップショット（${at}）を表示`;
+    case 'settlement':
+      return chain.settlementDate ? settlementNote(chain.settlementDate) : null;
     default:
       return null;
   }
@@ -54,6 +58,8 @@ export interface LoadInfo {
   label?: string | null;
   /** 保存した最後の板（「古い板」の印・日付つきの取得時刻。#23） */
   stale?: boolean;
+  /** ブラウザの今の時刻（epoch ミリ秒。清算値の板のタグ「当日 / 前営業日の清算値」に使う。#415）。省略は前営業日の扱い */
+  now?: number | null;
 }
 
 export type ForwardKind = 'synthetic' | 'future' | 'future_other_month' | 'none';
@@ -107,6 +113,8 @@ export interface HeaderModel {
   loadedFrom: string | null;
   /** 保存した最後の板を表示している（「古い板」のタグ。取得時刻は日付つき。#23） */
   boardStale: boolean;
+  /** 清算値の板の警告のタグの文（「前営業日の清算値」など。#415）。清算値の板でなければ null */
+  settlement: string | null;
   spot: { price: string; time: string };
   future: { contract: string; price: string; time: string; sqDate: string };
   basis: AtmBasis;
@@ -183,8 +191,9 @@ export function calendarAssumption(
   };
 }
 
-/** 板の遅れの表示（0 分 = 遅れのない供給元。docs/data-sources.md。#154） */
-export function delayText(minutes: number): string {
+/** 板の遅れの表示（0 分 = 遅れのない供給元。docs/data-sources.md。#154）。清算値の板は「清算値」（#415） */
+export function delayText(minutes: number, settlement = false): string {
+  if (settlement) return '清算値';
   if (!Number.isFinite(minutes)) return DASH;
   return minutes === 0 ? '遅れなし' : `約 ${minutes} 分遅れ`;
 }
@@ -198,7 +207,7 @@ export function headerModel(
   const cal = calendarAssumption(calendar, chain.evalTime);
   return {
     snapshot: fmtDateTime(chain.snapshotAt),
-    delay: delayText(chain.delayedMinutes),
+    delay: delayText(chain.delayedMinutes, chain.reason === 'settlement'),
     reason: REASON_LABEL[chain.reason] ?? chain.reason,
     reasonNote: reasonNote(chain),
     source: chain.source,
@@ -210,6 +219,10 @@ export function headerModel(
           : fmtTime(load.fetchedAt),
     loadedFrom: load.label ?? null,
     boardStale: load.stale === true,
+    settlement:
+      chain.reason === 'settlement' && chain.settlementDate
+        ? settlementTag(chain.settlementDate, load.now ?? null, calendar.holidays)
+        : null,
     spot: { price: fmtNum(chain.spot.price, 0), time: fmtTime(chain.spot.priceTime) },
     future: {
       contract: chain.future.id,

@@ -25,7 +25,7 @@ export type ValidationResult<T> = { ok: true; value: T } | { ok: false; errors: 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const YEAR_MONTH = /^(\d{4})-(\d{2})$/;
-const REASONS = ['latest', 'pre_open', 'after_close', 'closed'] as const;
+const REASONS = ['latest', 'pre_open', 'after_close', 'closed', 'settlement'] as const;
 
 /** 1 つの入力で報告するエラーの上限（巨大な壊れた入力で文字列を作りすぎない） */
 const MAX_ERRORS = 50;
@@ -219,6 +219,10 @@ export function validateChainJson(input: unknown): ValidationResult<ChainJsonVal
     c.fail('$.reason', `${REASONS.join(' / ')} のどれでもない`);
   }
   const source = c.str(root, 'source', '$', { optional: true });
+  // 清算値段の日（#415。任意。あれば実在の日付）
+  const settlementDate = Object.hasOwn(root, 'settlement_date')
+    ? c.date(root, 'settlement_date', '$', false)
+    : null;
 
   let spot: ChainJsonValue['spot'] | null = null;
   if (c.has(root, 'spot', '$')) {
@@ -324,6 +328,7 @@ export function validateChainJson(input: unknown): ValidationResult<ChainJsonVal
     months,
   };
   if (source !== null) value.source = source;
+  if (settlementDate !== null) value.settlement_date = settlementDate;
   return { ok: true, value };
 }
 

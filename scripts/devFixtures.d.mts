@@ -2,6 +2,8 @@ import type { Plugin } from 'vite';
 
 /** dev サーバーが配る合成の板の名前 */
 export const SERVED_FIXTURES: readonly string[];
+/** 合成の清算値の板の名前（#415。DEV_SETTLEMENT=1 のときだけ配る） */
+export const SETTLEMENT_FIXTURE: string;
 
 /** 合成の板を dev サーバーでだけ配る Vite プラグイン（apply: 'serve'） */
 export function serveSyntheticFixtures(): Plugin;

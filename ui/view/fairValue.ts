@@ -66,15 +66,19 @@ export function fairPriceRound(price: number): number {
   return Math.round(price * f) / f;
 }
 
-/** model の理論価格（null なら null）とその行の気配から表示の文字列。fmt は板の大量の行では fmtNumFast を渡す。 */
+/**
+ * model の理論価格（null なら null）とその行の気配から表示の文字列。fmt は板の大量の行では fmtNumFast を渡す。
+ * spreadless = 清算値の板（bid = ask = 清算値段。#415）は気配の中の位置を出さない（気配があるかのような文にしない）
+ */
 export function fairViewOf(
   v: FairValue | null,
   bid: number | null,
   ask: number | null,
   fmt: Fmt = fmtNum,
+  spreadless = false,
 ): FairView | null {
   if (!v) return null;
-  const pos = fairPosition(v.price, bid, ask);
+  const pos = spreadless ? null : fairPosition(v.price, bid, ask);
   const price = fairPriceText(v.price, fmt);
   const iv = fmt(v.iv * 100, 1);
   const position = pos === null ? null : FAIR_POSITION_LABEL[pos];
@@ -97,6 +101,13 @@ export function fairView(
   r: number,
   bid: number | null,
   ask: number | null,
+  spreadless = false,
 ): FairView | null {
-  return fairViewOf(smileFairValue(month.smile, month.F, month.T, r, k, type), bid, ask);
+  return fairViewOf(
+    smileFairValue(month.smile, month.F, month.T, r, k, type),
+    bid,
+    ask,
+    fmtNum,
+    spreadless,
+  );
 }

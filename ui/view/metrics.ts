@@ -115,7 +115,12 @@ export interface MetricsModel {
   };
   /** 指定日 + シナリオの BEP（全域の中） */
   dateBreakevens: number[];
-  premium: PremiumSummary & {
+  premium: Omit<PremiumSummary, 'spreadCost'> & {
+    /**
+     * スプレッドコスト（円。model の premiumSummary）。板の気配に幅が無い（清算値の板 = bid = ask。#415）ときは null
+     * （表示は「—」）
+     */
+    spreadCost: number | null;
     /** 支払超（net < 0）なら掛け金 = 支払 − 受取 + 手数料（全足）。それ以外は null */
     stake: number | null;
     multiples: StakeMultiple[];
@@ -176,6 +181,8 @@ export interface MetricsInput {
   base: PnlBase | null;
   scenario: Scenario;
   unit: MetricsUnitSetting;
+  /** 板の気配に幅が無い（清算値の板。#415）: スプレッドコストを null に。省略は false */
+  spreadless?: boolean;
 }
 
 /** 指標・テール表の表示モデル。足 0 本・評価できる足が無ければ empty。 */
@@ -236,7 +243,7 @@ export function metricsModel(input: MetricsInput): MetricsModel {
       settings,
       DATE_BEP_SAMPLES,
     ),
-    premium: { ...prem, stake, multiples },
+    premium: { ...prem, spreadCost: input.spreadless ? null : prem.spreadCost, stake, multiples },
     tail: tailTable(legs, sc, ctx, settings),
   };
 }

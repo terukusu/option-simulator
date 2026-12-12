@@ -146,12 +146,13 @@ describe('ヘッダ: 取得時刻・データ元・reason の理由', () => {
     expect(headerModel(chain, 'B', CALENDAR, { fetchedAt: null, label: null }).fetched).toBeNull();
   });
 
-  it('(c) タグは 最新 / 板寄せ前 / 引け後 / 時間外', () => {
+  it('(c) タグは 最新 / 板寄せ前 / 引け後 / 時間外 / 清算値（#415）', () => {
     expect(REASON_LABEL).toEqual({
       latest: '最新',
       pre_open: '板寄せ前',
       after_close: '引け後',
       closed: '時間外',
+      settlement: '清算値',
     });
   });
 

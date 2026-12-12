@@ -79,7 +79,8 @@ export type AiMessage =
 export interface AiContext {
   snapshot: {
     snapshot_at: string;
-    source: 'bigquery' | 'file' | 'synthetic' | 'manual';
+    /** settlement = 清算値の板（JSCC の清算値段から作った前営業日の板。#415） */
+    source: 'bigquery' | 'file' | 'synthetic' | 'manual' | 'settlement';
     delayed_minutes: number;
   };
   expiries?: {

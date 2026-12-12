@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeChain } from '../../data';
 import aiTools from '../../fixtures/synthetic/ai_tools.json';
 import { AI_EVAL_CASES, caseMargin, caseState } from '../../scripts/aiEvalCases';
+import { buildSettlementChainJson } from '../../scripts/synthBoard';
 import { reduce } from '../../ui/state';
 import { aiEnvFromState, buildAiContext, contextKey } from '../../ui/view/aiContext';
 import { fixture } from '../support/fixtures';
@@ -43,6 +44,18 @@ describe('buildAiContext', () => {
     expect(ctx.snapshot.source).toBe('synthetic');
     expect(ctx.expiries?.[0]?.smile).toHaveLength(11);
     expect(ctx.capital).toEqual({ capital_yen: 8_000_000 });
+  });
+
+  it('清算値の板（#415 AC9）の文脈は source = settlement（今の板は板の source のまま）', () => {
+    const settled = normalizeChain(buildSettlementChainJson());
+    const s = reduce(state, { type: 'loaded', chain: settled, label: 'API', origin: 'settlement' });
+    const e = aiEnvFromState(s, caseMargin(c));
+    if (!e) throw new Error('環境が無い');
+    const sctx = buildAiContext(e);
+    expect(sctx.snapshot.source).toBe('settlement');
+    expect(sctx.snapshot.snapshot_at).toBe('2026-10-13T15:45:00+09:00');
+    expect(sctx.snapshot.delayed_minutes).toBe(0);
+    expect(sctx.expiries?.length).toBe(2);
   });
 
   it('指紋: 同じ状態 → 同じ文字列。シナリオが変われば変わる', () => {
