@@ -151,3 +151,16 @@ def test_unknown_data_source_reported_before_project():
     with pytest.raises(ValueError) as e:
         st.from_env({"DATA_SOURCE": "bogus", "DATA_SOURCE_CHAIN": "bigquery"})
     assert "DATA_SOURCE は" in str(e.value) and "bogus" not in str(e.value)
+
+
+def test_quotes_board_with_jscc_bigquery():
+    # #414（K18）: 板は気配の一覧・カレンダーはファイル・JSCC だけ BigQuery。JSCC の表を読むので GCP_PROJECT が要る
+    base = {"DATA_SOURCE": "quotes", "QUOTES_FILE": "/x/q.json", "CALENDAR_FILE": "/x/cal.json",
+            "DATA_SOURCE_JSCC": "bigquery"}
+    cfg = st.from_env({**base, "GCP_PROJECT": "example-project"})
+    assert cfg.domain_overrides == (("jscc", "bigquery"),)
+    assert cfg.sources() == {"chain": "quotes", "calendar": "file", "iv": "none", "daily": "none", "bars": "none",
+                             "jscc": "bigquery"}
+    assert cfg.project == "example-project"
+    with pytest.raises(RuntimeError):
+        st.from_env(base)

@@ -281,3 +281,66 @@ def test_calendar_file_domain_matches_quotes_calendar(files):
     ra, rb = a.get("/api/calendar"), b.get("/api/calendar")
     assert ra.status_code == rb.status_code == 200
     assert ra.get_data() == rb.get_data() and ra.headers["ETag"] == rb.headers["ETag"]
+
+
+# ---- JSCC を板の供給元と切り離して読む（#414。D16・K18） ----
+
+# JSCC の要求（基準日の当日・取り込み前の日・当て直しの当日・遡り）。銘柄・限月は合成の 4 表にあるもの
+JSCC_REQUESTS = (
+    "/api/jscc_scenarios?date=2026-11-20&i=NK225E-202612-P-30000&i=NK225F-202612",
+    "/api/jscc_scenarios?date=2026-11-19&i=NK225E-202612-P-30000",  # 11-19 の取り込みが無い = not_ready
+    "/api/jscc_factors?date=2026-11-20&p=202612",
+    "/api/jscc_factors?date=2026-11-19&p=202612",  # 11-19 は取り込みの記録が無い（not_ready の日）= 11-18 に遡る
+)
+
+
+def jscc_board_world() -> World:
+    """world() に 11-18 の JSCC の 4 表と r・g を足す（11-19 は記録も 4 表も無い = 1 日遡る確認用。架空の値）"""
+    w = world()
+    prev = JSCC_DAY - timedelta(days=2)
+    jscc_world(w, prev, run_id="run-0", seed=3)
+    jscc_factor_world(w, prev, run_id="run-0", seed=4)
+    return w
+
+
+def jscc_snapshot(client) -> list[tuple]:
+    out = []
+    for url in JSCC_REQUESTS:
+        for enc in ({}, {"Accept-Encoding": "gzip"}):
+            res = client.get(url, headers=enc)
+            out.append((url, bool(enc), res.status_code, res.get_data(), res.headers.get("ETag"),
+                        res.headers.get("Cache-Control"), res.headers.get("Content-Encoding")))
+    return out
+
+
+@pytest.mark.parametrize("chain", ["file", "quotes"])
+def test_jscc_with_file_or_quotes_board_matches_bigquery(files, chain):
+    """板が file・quotes でも DATA_SOURCE_JSCC=bigquery なら、JSCC の応答は全領域 bigquery と同じ（バイト列・ETag・
+    キャッシュの指示・gzip）。JSCC の読みは板・カレンダーの供給元に依存しない"""
+    mixed, mixed_runner = app_for(settings(files, chain, (("jscc", "bigquery"),)), jscc_board_world())
+    full, full_runner = app_for(settings(files), jscc_board_world())
+    got, want = jscc_snapshot(mixed), jscc_snapshot(full)
+    assert got == want
+    # 比べる中身がある（全部 unavailable で一致、ではない）: 当日の 2 本は ok、取り込み前は not_ready、遡りは 11-18
+    objs = {url: json.loads(gzip_free(mixed, url)) for url in JSCC_REQUESTS}
+    assert [objs[u]["status"] for u in JSCC_REQUESTS] == ["ok", "unavailable", "ok", "ok"]
+    assert objs[JSCC_REQUESTS[1]]["reason"] == "not_ready"
+    assert objs[JSCC_REQUESTS[0]]["business_date"] == objs[JSCC_REQUESTS[2]]["business_date"] == "2026-11-20"
+    assert objs[JSCC_REQUESTS[3]]["business_date"] == "2026-11-18"
+    # 板・カレンダーも読み、それでも BigQuery に問い合わせるのは JSCC の表だけ（板・カレンダーは file・quotes の部品）
+    assert mixed.get("/api/chain").status_code == 200
+    # calendar: file = none（503）、quotes = CALENDAR_FILE（200）。どちらも BigQuery を読まない
+    assert mixed.get("/api/calendar").status_code == (503 if chain == "file" else 200)
+    names = mixed_runner.names()
+    assert names and all(n.startswith("jscc_") for n in names), sorted(set(names))
+    # 対照: 全領域 bigquery では同じ 2 本が板・カレンダーのクエリを出す（上の検査が効いている）
+    assert full.get("/api/chain").status_code == 200 and full.get("/api/calendar").status_code == 200
+    assert {"latest_runs", "trading_calendar"} <= set(full_runner.names())
+    src = mixed.get("/api/sources").get_json()["domains"]
+    assert src["jscc"]["kind"] == "bigquery" and src["chain"]["kind"] == chain
+
+
+def gzip_free(client, url) -> bytes:
+    res = client.get(url)
+    assert res.status_code == 200 and res.headers.get("Content-Encoding") is None, url
+    return res.get_data()
