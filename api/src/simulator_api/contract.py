@@ -195,7 +195,24 @@ RELATIONS = {
                             "contract_size", "aggregation_group"}),
         repeated=frozenset({"pnl"}),
     ),
-    # 遡り（#387）: 基準日から JSCC_FACTOR_RANGE_DAYS 暦日の取り込みの記録（日ごとの succeeded の run_id）
+    # 清算値段から作る前営業日の板（/api/settlement_chain、#415。K20）。jscc_scenario と同じ表の部分集合（pnl・
+    # contract_size・aggregation_group を読まない = 1 日 約 1.1 MB）。price は清算値段（OP の NOV_清算・先物の清算値段）
+    "jscc_settlement": Relation(
+        name="jscc_var_scenario",
+        schema_file="tokyo/jscc_var_scenario.json",
+        columns=(
+            ("jscc_run_id", "STRING"),
+            ("product_code", "STRING"),
+            ("contract_type", "STRING"),
+            ("put_call_type", "STRING"),
+            ("contract_period_code", "STRING"),
+            ("strike_price", "NUMERIC"),
+            ("price", "FLOAT"),
+        ),
+        required=frozenset({"jscc_run_id", "product_code", "contract_type", "contract_period_code"}),
+    ),
+    # 遡り（#387）: 基準日から JSCC_FACTOR_RANGE_DAYS 暦日の取り込みの記録（日ごとの succeeded の run_id）。
+    # 清算値の板（#415）も今日から SETTLEMENT_SEARCH_DAYS 暦日で使う
     "jscc_runs_range": Relation(
         name="jscc_ingest_runs",
         schema_file="tokyo/jscc_ingest_runs.json",

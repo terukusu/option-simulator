@@ -30,10 +30,15 @@ runner: (name, params) -> 行（dict）のリスト。name は sql/<name>.sql、
 - /api/option_bars（#319）: OptionBarsService。行のキャッシュ（キー = (ltd, k, type)。1h と 1d は同じ行から作る =
   1 銘柄 1 クエリ）と応答のキャッシュ（キー = (ltd, k, type, tf)）。どちらも期限付きの LRU（確定した銘柄 24 時間・
   それ以外 300 秒、OPTION_BARS_CACHE_SIZE 件）+ single-flight。範囲の外の限月はクエリを出さない。日足だけカレンダー
+- /api/settlement_chain（#415。K20）: SettlementService（JSCC の領域）。取り込みの記録（jscc_runs_range。キー = 今日の
+  JST の日。今日の succeeded を選べたら JSCC_RUNS_TTL_SECONDS、それ以外 JSCC_RUNS_MISS_TTL_SECONDS = 今日の取り込みを
+  待つ）・板（キー = (基準日, run_id, カレンダーの版)。使えない板も「不採用」として持つ。LRU SETTLEMENT_CACHE_SIZE 件）
+  + single-flight。カレンダーは ChainService と同じキャッシュ。file・quotes・none は 503（no_source）
 """
 
 import concurrent.futures
 import gzip
+import hashlib
 import json
 import threading
 import time
@@ -41,7 +46,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import atm_daily, atm_iv, chain, future_bars, jscc, option_bars, quotes, usable
+from . import atm_daily, atm_iv, chain, future_bars, jscc, option_bars, quotes, settlement, usable
 from . import calendar as cal_mod
 from . import settings as st
 from .atm_iv import AtmIvRequest
@@ -136,6 +141,7 @@ class ChainService:
         self._future_bars = FutureBarsService(runner, clock, monotonic, calendar=self._calendar_value)
         self._option_bars = OptionBarsService(runner, clock, monotonic, calendar=self._calendar_value)
         self._jscc = JsccService(runner, clock, monotonic)
+        self._settlement = SettlementService(runner, clock, monotonic, calendar=self._calendar_value)
 
     def _query(self, budget: _Budget, name: str, params: dict) -> list[dict]:
         budget.check()
@@ -234,6 +240,9 @@ class ChainService:
 
     def jscc_factors(self, req: jscc.FactorRequest) -> "JsccPayload":
         return self._jscc.factors(req)
+
+    def settlement_chain(self) -> ChainResult:
+        return self._settlement.get()
 
 
 @dataclass(frozen=True)
@@ -378,6 +387,81 @@ class JsccService:
             cache="miss" if loaded else "hit",
             elapsed_ms=round((self.monotonic() - started) * 1000))
         return payload
+
+
+@dataclass(frozen=True)
+class _Settled:
+    """清算値の板の評価の結果（キャッシュの値。使えない板は payload = None）"""
+
+    payload: Payload | None
+    months: int = 0
+    rows: int = 0
+
+
+class SettlementService:
+    """/api/settlement_chain の中身（#415）。calendar: (budget) -> Calendar（限月の取引最終日・先物の限月。
+    ChainService._calendar_value）"""
+
+    def __init__(self, runner, clock, monotonic, calendar):
+        self.runner = runner
+        self.clock = clock
+        self.monotonic = monotonic
+        self._calendar = calendar  # 必須（読めず古い版も無ければ例外 = query_failed）
+        self._runs = ExpiringLRUCache(2, monotonic)  # キー = 今日の JST の日（日の境で新旧 2 件）
+        self._boards = LRUCache(st.SETTLEMENT_CACHE_SIZE)
+
+    def _run(self, today, budget: _Budget, loaded: list):
+        d0 = today - timedelta(days=st.SETTLEMENT_SEARCH_DAYS)
+
+        def load():
+            loaded.append("runs")
+            budget.check()
+            return settlement.pick_latest_run(self.runner("jscc_runs_range", {"d0": d0, "d": today}), today)
+
+        def ttl_of(v):
+            return st.JSCC_RUNS_TTL_SECONDS if v is not None and v[0] == today else st.JSCC_RUNS_MISS_TTL_SECONDS
+
+        return self._runs.get(today, load, st.JSCC_RUNS_MISS_TTL_SECONDS, ttl_of=ttl_of)
+
+    def _board(self, d, run_id: str, cal: cal_mod.Calendar, budget: _Budget, loaded: list) -> _Settled:
+        def load():
+            loaded.append("board")
+            budget.check()
+            rows = self.runner("jscc_settlement", {"d": d})
+            try:
+                obj = settlement.board_from_rows(rows, run_id, d, cal)
+            except settlement.Unusable:
+                return _Settled(None)
+            body, gz = _encode(obj)
+            # run_id はそのまま出さない（形を決めていない文字列）。日・取り込み・カレンダーの版で決まる
+            tag = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:12]
+            etag = f'"settlement-{d.isoformat()}-{tag}-{int(cal.version_at.timestamp())}"'
+            n = sum(len(m["rows"]) for m in obj["months"])
+            return _Settled(ChainResult(body, gz, etag, reason=settlement.REASON,
+                                        snapshot_at=settlement.snapshot_at(d)), months=len(obj["months"]), rows=n)
+
+        return self._boards.get((d, run_id, cal.version_at), load)
+
+    def get(self) -> ChainResult:
+        started = self.monotonic()
+        budget = _Budget(self.monotonic)
+        loaded: list = []
+        today = self.clock().astimezone(usable.JST).date()
+        picked = self._run(today, budget, loaded)
+        if picked is None:
+            raise Unavailable("no_settlement")
+        d, run_id = picked
+        cal = self._calendar(budget)
+        try:
+            settled = self._board(d, run_id, cal, budget, loaded)
+        except settlement.Inconsistent:
+            raise Unavailable("settlement_inconsistent") from None  # キャッシュしない（取り直しの後に読み直す）
+        if settled.payload is None:
+            raise Unavailable("settlement_unusable")
+        log("INFO", "settlement_served", business_date=d.isoformat(), months=settled.months, rows=settled.rows,
+            queries=len(loaded), cache="miss" if "board" in loaded else "hit",
+            elapsed_ms=round((self.monotonic() - started) * 1000))
+        return settled.payload
 
 
 class AtmIvService:
@@ -613,6 +697,9 @@ class FileChainService:
     def jscc_factors(self, req) -> Payload:
         return jscc_unavailable(req.date, "no_source")
 
+    def settlement_chain(self) -> ChainResult:
+        raise Unavailable("no_source")
+
 
 def _read_limited(path: Path, code: str) -> bytes:
     """大きさの上限（QUOTES_MAX_FILE_BYTES）を超えるファイルは読まずに 503"""
@@ -627,7 +714,7 @@ def _read_limited(path: Path, code: str) -> bytes:
 
 class NoSource:
     """領域の値が none（#412）: その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503（理由の符号
-    no_source。ログだけ）、JSCC 2 本は 200 の unavailable / no_source（画面は概算に戻す）"""
+    no_source。ログだけ）、JSCC 2 本は 200 の unavailable / no_source（画面は概算に戻す）、清算値の板（#415）は 503"""
 
     def chain(self) -> ChainResult:
         raise Unavailable("no_source")
@@ -652,6 +739,9 @@ class NoSource:
 
     def jscc_factors(self, req) -> Payload:
         return jscc_unavailable(req.date, "no_source")
+
+    def settlement_chain(self) -> ChainResult:
+        raise Unavailable("no_source")
 
 
 class CalendarFileService:
@@ -723,3 +813,6 @@ class QuotesFileService:
 
     def jscc_factors(self, req) -> Payload:
         return jscc_unavailable(req.date, "no_source")
+
+    def settlement_chain(self) -> ChainResult:
+        raise Unavailable("no_source")

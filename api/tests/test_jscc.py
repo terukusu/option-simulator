@@ -44,7 +44,8 @@ def world(**kw):
 
 # ---- SQL の静的検査 ----
 
-@pytest.mark.parametrize("name", ["jscc_runs", "jscc_scenario_set", "jscc_parameter", "jscc_scenario"])
+@pytest.mark.parametrize("name", ["jscc_runs", "jscc_scenario_set", "jscc_parameter", "jscc_scenario",
+                                  "jscc_settlement"])
 def test_sql_filters_one_partition_and_version_by_params(name):
     text = sql_text(name)
     # パーティション列（business_date）の等号はパラメータ、版は 1600 だけ。CURRENT_* を使わない（結果キャッシュ）
@@ -61,6 +62,15 @@ def test_sql_scenario_reads_one_period_and_monthly_products_only():
     assert (jscc.OPTION_PRODUCT, *jscc.FUTURE_PRODUCTS) == ("NK225E", "NK225F", "NK225MF", "NK225MCF")
 
 
+def test_sql_settlement_reads_prices_without_pnl():
+    # #415: 清算値段の板は OP（NK225E）と先物（NK225F）の全限月の price だけ。pnl（1 日の大半の大きさ）は読まない
+    text = sql_text("jscc_settlement")
+    assert "AND product_code IN ('NK225E', 'NK225F')" in text
+    assert "AND contract_type IN ('OOP', 'FUT')" in text
+    assert set(re.findall(r"@(\w+)", text)) == {"d"}
+    assert "pnl" not in text and "contract_size" not in text
+
+
 def test_sql_parameter_reads_record0_of_the_group():
     text = sql_text("jscc_parameter")
     assert "AND record_id = 0" in text
@@ -69,7 +79,7 @@ def test_sql_parameter_reads_record0_of_the_group():
 
 def test_bytes_billed_caps():
     assert st.QUERY_MAX_BYTES_BILLED["jscc_scenario"] == 256 * st.MiB
-    for name in ("jscc_runs", "jscc_scenario_set", "jscc_parameter"):
+    for name in ("jscc_runs", "jscc_scenario_set", "jscc_parameter", "jscc_settlement"):
         assert st.QUERY_MAX_BYTES_BILLED[name] == 64 * st.MiB
 
 

@@ -1,7 +1,7 @@
 """供給元のアダプタ（docs/data-sources.md「API の供給元のアダプタ」・docs/adr-0003-data-source-abstraction.md。#154）。
 
 画面が読む /api/chain・/api/calendar・/api/atm_iv・/api/atm_daily・/api/future_bars・/api/option_bars・
-/api/jscc_scenarios（#382）の中身を返すものを
+/api/jscc_scenarios（#382）・/api/settlement_chain（#415）の中身を返すものを
 「供給元」（DataSource）とし、環境変数 DATA_SOURCE の値 → 実装の対応をこのファイルの BUILDERS 1 か所に置く。
 app.py はここで作った供給元を呼ぶだけ。
 
@@ -16,7 +16,8 @@ DATA_SOURCE_<領域> で値を選べる。上書きが無ければ今の BUILDER
 
 新しい供給元を足すとき: 下の DataSource を満たすクラス（その領域の関数だけでよい）を書き（板は
 quotes.chain_from_quotes か chain.chain_json で版 1 の形にする。無いエンドポイントは Unavailable で 503。JSCC は
-service.jscc_unavailable(日, "no_source")）、settings.DOMAIN_KINDS と PARTS に名前を足す。
+service.jscc_unavailable(日, "no_source")、清算値の板は Unavailable("no_source")）、settings.DOMAIN_KINDS と PARTS に
+名前を足す。
 """
 
 import time
@@ -74,6 +75,11 @@ class DataSource(Protocol):
         """/api/jscc_factors（当て直しの r・g。#387）。供給元に無ければ unavailable / no_source（200）"""
         ...
 
+    def settlement_chain(self) -> ChainResult:
+        """/api/settlement_chain（清算値段から作る前営業日の板。板の JSON 版 1・reason settlement。#415）。JSCC の
+        領域。供給元に無ければ Unavailable("no_source")（503）"""
+        ...
+
 
 Builder = Callable[[st.Settings, object, Callable, Callable], DataSource]
 
@@ -98,14 +104,15 @@ def _quotes(cfg: st.Settings, runner, clock, monotonic) -> DataSource:
 BUILDERS: dict[str, Builder] = {"bigquery": _bigquery, "file": _file, "quotes": _quotes}
 
 
-# 領域 → その領域が受け持つ DataSource の関数（8 関数が漏れなく重複なく 1 領域に。tests/test_sources.py が検査）
+# 領域 → その領域が受け持つ DataSource の関数（9 関数が漏れなく重複なく 1 領域に。tests/test_sources.py が検査）。
+# 清算値の板（#415）は JSCC の表から作るので jscc
 DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
     "chain": ("chain",),
     "calendar": ("calendar",),
     "iv": ("atm_iv",),
     "daily": ("atm_daily",),
     "bars": ("future_bars", "option_bars"),
-    "jscc": ("jscc_scenarios", "jscc_factors"),
+    "jscc": ("jscc_scenarios", "jscc_factors", "settlement_chain"),
 }
 
 
@@ -171,6 +178,9 @@ class Composite:
 
     def jscc_factors(self, req: jscc.FactorRequest) -> Payload:
         return self.parts["jscc"].jscc_factors(req)
+
+    def settlement_chain(self) -> ChainResult:
+        return self.parts["jscc"].settlement_chain()
 
 
 def build(cfg: st.Settings, runner=None, clock=None, monotonic=None) -> DataSource:

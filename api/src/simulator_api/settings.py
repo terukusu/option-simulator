@@ -128,6 +128,21 @@ JSCC_FACTOR_RANGE_DAYS = 21  # 探す暦日の幅（10 営業日を年末年始�
 JSCC_FACTOR_MAX_MEDIAN_REL = 0.05  # 限月の推定の質の閾値（画面の JSCC_REFIT_MAX_MEDIAN_REL と同じ）
 JSCC_FACTOR_INDEX_CACHE_SIZE = 8  # 遡りの索引（取り込みの記録・質）のキャッシュの件数（キー = 要求の基準日）
 
+# ---- 清算値段から作る前営業日の板（/api/settlement_chain。表 jscc_var_scenario の price、#415。K20・
+# docs/design.md 7.1・7.2・13.4） ----
+# 板が取れないときのフォールバック（画面が判断する）。JSCC の 1600 版の清算値段を bid = ask に入れた板を返す
+SETTLEMENT_SEARCH_DAYS = 10  # 基準日を探す暦日の幅（今日から遡る。年末年始・連休を含む）
+# 1 限月の先物 ±5%・500 円の倍数の行（call・put を別に）のうち清算値段（> 0）のある割合の下限（分数 = 90%）。
+# 清算値段は全銘柄に付く（実測: 最新の 1600 版で price の NULL・0 以下は 0 行）ので、今の板（3/5）より高い
+SETTLEMENT_FILL_RATIO = (9, 10)
+SETTLEMENT_MONTHS = 2  # 板に入れる OP の限月の数（取引最終日 ≥ 基準日の近い方から）
+SETTLEMENT_CLOSE = time(15, 45)  # 板の時刻（基準日のこの JST の時刻。日中の引けの後 = 清算値段の時点）
+SETTLEMENT_CACHE_SIZE = 4  # 板のキャッシュの件数（キー = (基準日, run_id, カレンダーの版)）
+SETTLEMENT_MAX_AGE_SECONDS = 600  # Cache-Control（基準日 = 今日（JST）の板）
+# Cache-Control（基準日が今日より前の板 = 今日の取り込みを待つ間。サーバーが記録を読み直す JSCC_RUNS_MISS_TTL_SECONDS と
+# 同じにし、取り込みの後にブラウザが古い板を持ち続けない）
+SETTLEMENT_PREVIOUS_MAX_AGE_SECONDS = 60
+
 # クエリごとの maximum_bytes_billed の上限（設定の MAX_BYTES_BILLED との小さい方。#79 の判断 6: 予期しない全期間・全列の
 # 読み込みの保険。atm_cm_iv は 2 列で全期間 ≈ 20 MiB、全列 ≈ 112 MiB。atm_cm_daily は 8 列（m1_iv・m2_iv は #307）
 # で全期間 ≈ 94 MiB（2026-10-31）、1 年で約 11 MiB 増える = 上限 128 MiB まで約 3 年。越えそうなら範囲を絞るか
@@ -140,11 +155,14 @@ JSCC_FACTOR_INDEX_CACHE_SIZE = 8  # 遡りの索引（取り込みの記録・�
 # jscc_scenario（#382）は jscc_var_scenario の 1 日のパーティション全部（約 131 MiB。クラスタの絞りはこの大きさでは
 # 効かず、1 銘柄の等号でも同じ課金）なので 1 日の 2 倍弱の 256 MiB。ほかの JSCC の 3 表は 1 日で 10 MiB（最小課金）
 # jscc_factor（#387）は 1 日 約 3 MB（最小課金 10 MiB）
+# jscc_settlement（#415）は jscc_var_scenario の 1 日のパーティションの pnl を除く 7 列（NK225E・NK225F）で 約 1.1 MB
+# （最小課金 10 MiB。pnl を読まないので 1 日 約 131 MiB の全列より 2 桁小さい）
 QUERY_MAX_BYTES_BILLED: dict[str, int] = {"atm_cm_iv": 64 * MiB, "atm_cm_daily": 128 * MiB, "future_bars": 64 * MiB,
                                           "option_bars": 64 * MiB, "jscc_runs": 64 * MiB,
                                           "jscc_scenario_set": 64 * MiB, "jscc_parameter": 64 * MiB,
                                           "jscc_scenario": 256 * MiB, "jscc_factor": 64 * MiB,
-                                          "jscc_runs_range": 64 * MiB, "jscc_factor_quality": 64 * MiB}
+                                          "jscc_runs_range": 64 * MiB, "jscc_factor_quality": 64 * MiB,
+                                          "jscc_settlement": 64 * MiB}
 
 # ---- 中立の気配の一覧（DATA_SOURCE=quotes。quotes.py・service.QuotesFileService。#154） ----
 QUOTES_MAX_FILE_BYTES = 16 * MiB  # QUOTES_FILE・CALENDAR_FILE の大きさの上限（超えたら読まずに 503）

@@ -14,6 +14,10 @@
   no_source（file・quotes）も 200
 - GET /api/jscc_factors?date=<YYYY-MM-DD>&p=<YYYYMM>…: 基準日の当て直しの r・g（optionchan が当てはめた限月ごとの先物の
   対数リターンと IV の対数変化。整数に量子化。jscc.py。#387）。Cache-Control は /api/jscc_scenarios と同じ
+- GET /api/settlement_chain: 清算値段から作る前営業日の板（JSCC の 1600 版の清算値段を bid = ask に入れた板の
+  JSON 版 1。reason settlement・settlement_date = 清算値段の日。settlement.py。#415・K20）。板が取れないときに画面が
+  読むフォールバック。JSCC の領域（DATA_SOURCE_JSCC）が bigquery のときだけ（ほかは 503）。パラメータは読まない。
+  max-age 600（清算値段の日が今日より前 = 今日の取り込みの前は 60）
 - POST /api/ai/messages: AI の中継（SSE。許可リスト・費用の 1 日上限・同じオリジン。ai/relay.py。#134）
 - GET /api/ai/status: AI が使えるか・1 日の上限と残り（ai/relay.py。#134）
 - POST /api/ai/read_positions: 建玉の一覧の画像 1 枚を読み取る（JSON。ai/relay.py・ai/read_positions.py。#318）
@@ -38,6 +42,7 @@ from .ai import budget as ai_budget
 from .ai import gateway as ai_gw
 from .ai import tools as ai_tools
 from .ai.relay import AiRelay
+from .calendar import JST
 from .log import log
 from .service import Unavailable
 
@@ -245,6 +250,23 @@ def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None 
         short = getattr(p, "reason", "") in ("not_ready", "no_recent") or getattr(p, "back", False)
         if res.status_code == 200 and short:
             res.headers["Cache-Control"] = f"private, max-age={st.JSCC_NOT_READY_MAX_AGE_SECONDS}"
+        return res
+
+    @app.get("/api/settlement_chain")
+    def api_settlement_chain():
+        # パラメータは読まない（知らないパラメータ・?at= も無視。キャッシュのキーを増やさない）
+        holder = {}
+
+        def produce():
+            holder["p"] = service.settlement_chain()
+            return holder["p"]
+
+        res = serve("settlement_chain", produce, f"private, max-age={st.SETTLEMENT_MAX_AGE_SECONDS}")
+        at = getattr(holder.get("p"), "snapshot_at", None)
+        # 基準日が今日より前（今日の取り込みの前）の板は短く（取り込みの後に今日の板へ替わる）
+        if res.status_code in (200, 304) and at is not None and (
+                at.astimezone(JST).date() < clock().astimezone(JST).date()):
+            res.headers["Cache-Control"] = f"private, max-age={st.SETTLEMENT_PREVIOUS_MAX_AGE_SECONDS}"
         return res
 
     @app.get("/api/sources")
