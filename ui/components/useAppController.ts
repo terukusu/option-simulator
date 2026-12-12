@@ -15,7 +15,10 @@ import {
   jsccBaseDate,
   jsccFactorPeriods,
   jsccRequestKeys,
+  loadSourcesJson,
   monthOf,
+  type SourcesView,
+  UNKNOWN_SOURCES,
 } from '../../data';
 import {
   DEFAULT_SETTINGS,
@@ -81,7 +84,7 @@ import {
   shareOpenMode,
   withoutUiParam,
 } from '../share';
-import { evalChainOf, reduce } from '../state';
+import { type ChainOrigin, evalChainOf, reduce } from '../state';
 import { readKey, removeKey, writeKey } from '../storage';
 import { BOOK_FAIL_TEXT, bookListModel, exportDoneText, importDoneText } from '../view/bookList';
 import { headerModel } from '../view/header';
@@ -211,7 +214,7 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
    * （API と dev の合成の板。ファイル選択は過去・手元の板なので使わない。#23）
    */
   const load = useCallback(
-    async (label: string, fn: () => Promise<Loaded>, persist: boolean) => {
+    async (label: string, fn: () => Promise<Loaded>, persist: boolean, origin: ChainOrigin) => {
       const id = ++seq.current;
       dispatch({ type: 'loading' });
       try {
@@ -219,7 +222,7 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
         if (id !== seq.current) return;
         // 取得時刻はブラウザの時計（reducer は時計を読まない）
         const fetchedAt = Date.now();
-        dispatch({ type: 'loaded', chain, label, fetchedAt });
+        dispatch({ type: 'loaded', chain, label, fetchedAt, origin });
         if (persist && json) {
           // 板を描いてから書く（20〜35 万字の setItem。容量が足りなければ板は諦める＝作業の保存を優先）
           setTimeout(() => {
@@ -242,6 +245,8 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
                 chain: saved.chain,
                 label: savedBoardLabel(saved.label),
                 fetchedAt: saved.fetchedAt,
+                // 保存した板の出どころは保存したときの名前から（API の板か dev の合成の板。保存の形式は変えない）
+                origin: saved.label === API_LABEL ? 'api' : 'fixture',
               },
             });
             return;
@@ -258,12 +263,15 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
   // 合成の板の読み込みは dev だけ（本番のビルドでは分岐ごと消え、fixture の URL も残らない）
   const onFixture = useCallback(
     (name: string) => {
-      if (import.meta.env.DEV) load(name, () => loadBoardFromUrl(fixtureUrl(name)), true);
+      if (import.meta.env.DEV) {
+        load(name, () => loadBoardFromUrl(fixtureUrl(name)), true, 'fixture');
+      }
     },
     [load],
   );
   const onFile = useCallback(
-    (file: File) => load(file.name, async () => ({ chain: await loadFromFile(file) }), false),
+    (file: File) =>
+      load(file.name, async () => ({ chain: await loadFromFile(file) }), false, 'file'),
     [load],
   );
   /**
@@ -286,12 +294,32 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
       dispatch({ type: 'calendarFailed' });
     }
   }, []);
+  // 領域ごとの供給元の名乗り（/api/sources。#412）: API の板を読むときに読む。読めた値は保つ（同じイメージでは変わらない）。
+  // 読めなければ全領域「不明」のまま次の [最新] で読み直す。読んでいる間に [最新] を押しても重ねて読まない
+  const [apiSources, setApiSources] = useState<SourcesView>(UNKNOWN_SOURCES);
+  const sourcesRead = useRef(false);
+  const sourcesInflight = useRef(false);
+  const loadSources = useCallback(async () => {
+    if (sourcesRead.current || sourcesInflight.current) return;
+    sourcesInflight.current = true;
+    try {
+      const v = await loadSourcesJson();
+      if (v === UNKNOWN_SOURCES) return;
+      sourcesRead.current = true;
+      setApiSources(v);
+    } catch {
+      // AbortError だけ（止めていないので来ない）。名乗りは「不明」のまま
+    } finally {
+      sourcesInflight.current = false;
+    }
+  }, []);
   // [最新]: API から読み直す（手動だけ。自動ポーリング・タイマーは入れない。7.3 (4)）。
-  // カレンダーも並行に読む（本番の初回と [最新]、dev で API に切り替えたとき）
+  // カレンダー・供給元の名乗りも並行に読む（本番の初回と [最新]、dev で API に切り替えたとき）
   const onLatest = useCallback(() => {
     if (readsCalendar({ kind: 'api' })) void loadCalendar();
-    void load(API_LABEL, () => loadBoardFromApi(), true);
-  }, [load, loadCalendar]);
+    void loadSources();
+    void load(API_LABEL, () => loadBoardFromApi(), true, 'api');
+  }, [load, loadCalendar, loadSources]);
 
   // ---- 作業の自動保存（#23）。新しい版の保存を見たら（開いたとき・別のタブの保存・書く直前の読み直し）、
   // このセッションでは書かない（開いたままの古い版のタブが新しい版の保存を上書きしない）
@@ -1200,8 +1228,10 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     jscc,
     jsccFactors,
     jsccDate,
+    jsccKeys,
     jsccEndpoint,
     jsccReload,
+    apiSources,
     onFixture,
     onFile,
     onLatest,

@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
 import { replayEventOf, replayPath } from '../../data/replay';
+import { sourceMismatches } from '../../data/sourceMismatch';
 import { defaultName } from '../book';
 import { loadIvStatsData } from '../components/ivStatsData';
 import { loadTechnicalsData } from '../components/technicalsData';
@@ -43,12 +44,12 @@ import { futNowValue } from '../view/futHistory';
 import { keptBoardNote } from '../view/header';
 import { otherHeldCount } from '../view/holdings';
 import { type IndKind, toggleInd } from '../view/indicators';
-import { ivNowValue } from '../view/ivHistory';
+import { ivNowValue, ivSourceNote } from '../view/ivHistory';
 import { editableTarget, palettePanelActions, pickEscape } from '../view/keys';
 import { LAND_QUERY, PC_QUERY, PHONE_QUERY } from '../view/layout';
 import { manualAssumptions } from '../view/manualMarket';
 import { allowedLossOf } from '../view/margin';
-import { marketPill } from '../view/marketPill';
+import { marketPill, type PillSourcesInput } from '../view/marketPill';
 import {
   LOAD_FAILED_KIND,
   legErrorToast,
@@ -80,6 +81,7 @@ import {
   shellReduce,
   smileView,
 } from '../view/shell';
+import { browserSources, jsccAsOf, sourceRows } from '../view/sources';
 import { overwrittenText, restoreEntryFailText } from '../view/topMenu';
 import { BookDialog } from './BookDialog';
 import { initBackHistory, topLayerId, useBackLayer } from './backStack';
@@ -865,6 +867,82 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   // 市場ピル・警告のタグ（#87）: シナリオの操作では入力が変わらない（TopBar は pure）
   const { header } = c;
   const { loading, sourceLabel } = state;
+  // 供給元の名乗り・食い違いの印（#412）: 名乗りはブラウザが実際に読んだ出どころ（過去データ・JSCC の読み先は上の endpoint と同じ条件）
+  const devFixtures = import.meta.env.DEV && sourceLabel !== API_LABEL;
+  const chainOrigin = chain ? state.chainOrigin : null;
+  const calendarOrigin = state.calendar.origin;
+  const { apiSources } = c;
+  const sourceNames = useMemo(
+    () => browserSources({ api: apiSources, chainOrigin, calendarOrigin, devFixtures }),
+    [apiSources, chainOrigin, calendarOrigin, devFixtures],
+  );
+  const ivBarCount = Object.values(iv.load.entries).reduce((n, e) => n + (e?.bars.length ?? 0), 0);
+  const mismatches = useMemo(
+    () =>
+      sourceMismatches({
+        names: sourceNames,
+        board: chain,
+        calendar: state.calendar,
+        jsccDate: c.jsccDate,
+        jsccKeys: c.jsccKeys,
+        jscc: c.jscc,
+        jsccFactors: c.jsccFactors,
+        ivBars: ivBarCount,
+        ivNow: ivNow !== null,
+      }),
+    [
+      sourceNames,
+      chain,
+      state.calendar,
+      c.jsccDate,
+      c.jsccKeys,
+      c.jscc,
+      c.jsccFactors,
+      ivBarCount,
+      ivNow,
+    ],
+  );
+  const ivSrcNote = useMemo(() => ivSourceNote(mismatches), [mismatches]);
+  const dailyLast = atmMoves.daily?.days.at(-1)?.d ?? null;
+  const futLastAt = fut.load.lastAt;
+  const optLastAt = optCtl.entry?.data?.lastAt ?? null;
+  const barsLastAt =
+    futLastAt === null
+      ? optLastAt
+      : optLastAt === null
+        ? futLastAt
+        : Math.max(futLastAt, optLastAt);
+  const jsccOn = jsccAsOf(c.jscc, c.jsccFactors);
+  const pillSources = useMemo<PillSourcesInput>(
+    () => ({
+      rows: sourceRows({
+        names: sourceNames,
+        api: apiSources,
+        asOf: {
+          chain: chain?.snapshotAt ?? null,
+          calendar: state.calendar.versionOn,
+          iv: iv.load.lastAt,
+          daily: dailyLast,
+          bars: barsLastAt,
+          jscc: jsccOn,
+        },
+        boardSource: chain?.source ?? null,
+        mismatches,
+      }),
+      mismatch: mismatches.length > 0,
+    }),
+    [
+      sourceNames,
+      apiSources,
+      chain,
+      state.calendar.versionOn,
+      iv.load.lastAt,
+      dailyLast,
+      barsLastAt,
+      jsccOn,
+      mismatches,
+    ],
+  );
   const pill = useMemo(
     () =>
       marketPill(header, monthId || null, {
@@ -873,8 +951,19 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         kept: keptNote,
         loaderNote: loaderNote(loading, sourceLabel),
         manual: state.chain ? null : state.manualMarket,
+        sources: pillSources,
       }),
-    [header, monthId, loading, loadError, keptNote, sourceLabel, state.chain, state.manualMarket],
+    [
+      header,
+      monthId,
+      loading,
+      loadError,
+      keptNote,
+      sourceLabel,
+      state.chain,
+      state.manualMarket,
+      pillSources,
+    ],
   );
   // 設定の前提（板が無く板なしの市場があるとき。#411）
   const settingsManual = useMemo(
@@ -1205,6 +1294,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
               onTf={iv.setTf}
               onMode={iv.setMode}
               onViewport={iv.setViewport}
+              sourceNote={ivSrcNote}
             />
           ) : chain ? (
             <Smile

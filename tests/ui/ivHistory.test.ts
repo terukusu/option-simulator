@@ -8,6 +8,7 @@ import {
   IV_MARGIN,
   IV_MODES,
   IV_RIGHT_OFFSET,
+  IV_SOURCE_NOTE,
   IV_TF_SECONDS,
   IV_TFS,
   isIvTradingDay,
@@ -24,6 +25,7 @@ import {
   ivReadout,
   ivScenarioLevel,
   ivSource,
+  ivSourceNote,
   ivTradingDayStart,
   jstDayIndex,
   lineSegments,
@@ -851,5 +853,16 @@ describe('ivChartModel の任意の入力（#319 skip・bands・marks・level）
     const m = ivChartModel({ ...base, bars: spike, skip, viewport: [-0.5, 59.5] });
     expect(m.candles.some((c) => c.t === (bars[30] as IvBar).t)).toBe(false);
     expect(m.yDomain[1]).toBeLessThan((bars[30] as IvBar).h + 100);
+  });
+});
+
+describe('ivSourceNote（#412 C3）', () => {
+  it('食い違いの印に iv_definition があれば注記の 1 行、無ければ null', () => {
+    expect(ivSourceNote([{ kind: 'jscc_date' }, { kind: 'iv_definition' }])).toBe(IV_SOURCE_NOTE);
+    expect(IV_SOURCE_NOTE).toBe(
+      '「今」の点と過去の系列は供給元が違う（iv30 の定義が違うと段差が出る）',
+    );
+    expect(ivSourceNote([{ kind: 'jscc_date' }, { kind: 'calendar_sq' }])).toBeNull();
+    expect(ivSourceNote([])).toBeNull();
   });
 });

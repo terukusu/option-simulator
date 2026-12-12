@@ -19,7 +19,7 @@
  * - 色は持たない（CSS のクラス名だけ）。値は iv30 の %（pt）で小数 2 桁、時刻は JST
  */
 
-import type { AtmIvSource, ChainJson, IvBar } from '../../data';
+import { type AtmIvSource, type ChainJson, IV_DEFINITION_TEXT, type IvBar } from '../../data';
 import {
   type CmMethod,
   constantMaturityIv,
@@ -1057,3 +1057,13 @@ export const IV_NOTE =
 export const IV_PLOT_LABEL = 'IV 推移のグラフ（矢印でパン・+ − で拡大・, . で足を読む）';
 /** 1〜5 の行き先の枠の名前（スマイルのパネルで IV 推移を見せているとき） */
 export const IV_FOCUS_LABEL = 'IV 推移の図';
+/**
+ * 「今」の点と過去の系列の供給元が違うときの注記（#412 の iv_definition。凡例の後に警告色で 1 行。警告は ⓘ に入れずその場に）。
+ * ポップオーバーの IV 推移の行の印と同じ文
+ */
+export const IV_SOURCE_NOTE = IV_DEFINITION_TEXT;
+
+/** 食い違いの印に iv_definition があれば注記の文、無ければ null */
+export function ivSourceNote(mismatches: readonly { kind: string }[]): string | null {
+  return mismatches.some((m) => m.kind === 'iv_definition') ? IV_SOURCE_NOTE : null;
+}

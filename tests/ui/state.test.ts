@@ -660,6 +660,28 @@ describe('保存した板のフォールバック（#23）', () => {
   });
 });
 
+/** #412: 板の出どころ（供給元の名乗り）。保存しない・origin を言わなければ unknown */
+describe('板の出どころ chainOrigin（#412）', () => {
+  const chain = normalizeChain(fixture('latest'));
+  const saved = normalizeChain(fixture('night_early'));
+  const error = { message: 'x', errors: [] };
+  it('初期は null、loaded の origin をそのまま、省略は unknown', () => {
+    expect(initialState.chainOrigin).toBeNull();
+    for (const origin of ['api', 'fixture', 'file'] as const) {
+      expect(reduce(initialState, { type: 'loaded', chain, label: 'x', origin }).chainOrigin).toBe(
+        origin,
+      );
+    }
+    expect(reduce(initialState, { type: 'loaded', chain, label: 'x' }).chainOrigin).toBe('unknown');
+  });
+  it('保存した板の代用は fallback の origin。失敗しても前の板の出どころは保つ', () => {
+    const fb = { chain: saved, label: '保存した板（API）', fetchedAt: 0, origin: 'api' as const };
+    expect(run(initialState, { type: 'loadFailed', error, fallback: fb }).chainOrigin).toBe('api');
+    const file = reduce(initialState, { type: 'loaded', chain, label: 'a.json', origin: 'file' });
+    expect(run(file, { type: 'loading' }, { type: 'loadFailed', error }).chainOrigin).toBe('file');
+  });
+});
+
 describe('ポジ帳の項目を開く（#70 openPosition）', () => {
   const chain = normalizeChain(fixture('latest'));
   const scenario = { ...initialState.scenario, days: 2, dX: -500 };

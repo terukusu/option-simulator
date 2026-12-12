@@ -1075,6 +1075,8 @@ F の推定・補間・ATM の判定はブラウザ（`model/`）。`sq_date`・
 - 名乗り: `GET /api/sources`（7.1）が領域ごとの値と取れる期間の始まりを返す（BigQuery を呼ばない）
 - テスト: `api/tests/test_sources.py` が 192 通り（chain 4 × calendar 3 × 2^4）の全部で 8 本が応答すること、`DATA_SOURCE` だけと同じ値を 6 領域で明示した設定の応答（状態・本文・ETag・Cache-Control）の一致、runner が 1 つだけ作られることを固める
 - 本番（`infra/prod`）は `DATA_SOURCE` も領域の変数も渡さない = 全領域 `bigquery`
+- **画面での名乗り**（`ui/view/sources.ts` の `browserSources`。純関数）: ブラウザが実際に読んだ出どころで決める。API から読んだ板は `/api/sources` の `chain.kind`、dev の合成の板は `synthetic`、ファイル選択の板は `local_file`、板なしは `none`、カレンダーは API の版なら `calendar.kind`・同梱の版なら `bundled`、IV 推移・日次の値・足・JSCC は dev の合成の応答（`/fixtures/*`。dev で API 以外の板）なら `synthetic`、それ以外は API の kind。`/api/sources` は API の板を読むとき（本番の初回と [最新]）に読み、読めた値を保つ（読めなければ次の [最新] で読み直す。読んでいる間は重ねて読まない）。読めない（404・503・ログイン切れ・通信の失敗・壊れた応答）は全領域 `unknown`（`data/sources.ts` の `loadSourcesJson`・`validateSourcesJson`。例外を投げない）。市場ピルのポップオーバーに「供給元」の 6 行（供給元の文言 `optionchan` / `ファイル` / `気配の一覧（<板の source>）` / `無し` / `合成（開発用）` / `読み込んだファイル` / `同梱の版` / `不明`・いつの値か（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC の基準日。未読は `—`）・取れる期間の始まり（API から読んだ領域だけ））
+- **食い違いの印**（`data/sourceMismatch.ts` の `sourceMismatches`。純関数）: **混ぜている** = 比べる 2 領域の名乗りがどちらも `none`・`unknown` でなく違うこと。`jscc_date`（板と JSCC を混ぜていて、当て直しの r・g の基準日 ≠ 板から求めた基準日、または今の JSCC が `not_ready`・当て直しが `no_recent`）、`jscc_keys`（板と JSCC を混ぜていて、今の JSCC に足の銘柄が 1 件以上無い）、`calendar_sq`（7.5。混ぜていなくても判定）、`iv_definition`（板と IV 推移を混ぜていて IV 推移の足が 1 本以上、かつ今の板から「今」の点が求まる）。閾値は日付の一致（離れ 0 営業日で印）と件数 ≥ 1。印が 1 つ以上なら市場ピルに警告のタグ `供給元の食い違い`（`calendar` の次。スマホの短い形 `食い違い`）、ポップオーバーの該当の行に印の文を警告色で、`iv_definition` は IV 推移の凡例の下にも 1 行。同じ供給元（本番の全領域 `bigquery`）では `calendar_sq` 以外は判定に入らない
 
 板の JSON は版 1 のまま。画面は欠けうる項目に耐える: 板全体で気配の IV（`bid_iv`・`ask_iv`）が無ければ「データ元の IV 欠損」の印を出さず、板の IV 列は気配の価格から Black-76（限月の F・T・r）で求める（`data/normalize.ts` の `SideInfo.bidIv`・`askIv`、`Chain.quoteIvProvided`）。`delayed_minutes = 0` は「遅れなし」。IV・データ元のグリーク・ATM の表示（`is_atm`）・約定・取引高が全行 NULL の板（気配だけの供給元。optionchan が取り込み元を差し替えたときも列は残り NULL になる）でも、`bigquery` の経路の `/api/chain`・画面・AI のツールと文脈が動く（IV 推移の「今」の 1 点は出ない）。AI は板の JSON のこれらの列を直接は読まず、気配から計算した値を使う。違いうるのは、気配が両側とも無く約定だけがある側からスマイルの節点を作らなくなる分だけ（合成の板では AI の結果はデータ元の値がある板と同じ。テストは `docs/data-sources.md` 2 章。#272）。データ形式・足し方は `docs/data-sources.md`。
 
@@ -1111,6 +1113,7 @@ F の推定・補間・ATM の判定はブラウザ（`model/`）。`sq_date`・
 - **休業日** = 版の全行の日付（`is_trading_day` を問わない。土日は `model/time.ts` が常に休業日扱い。規則は 5.2）。**確定の最終日** = `covered_until`（板の無い限月の第 2 金曜がこれより後なら「休業日未確定」。5.2）、**掲載の最終日** = `listed_until`（これより後の月は土日だけで求まる）
 - **同梱の版**（`data/calendar/calendar.json`。`/api/calendar` と同じデータ形式の JSON 1 つ。`ui/calendar.ts` がバンドルに入れる）: 初期状態のカレンダー。API から一度も取れていないとき（dev の合成の板・ファイル選択・`DATA_SOURCE=file` の Flask の 503・通信の失敗・ログイン切れ）に使い、取れた後の失敗はメモリ内の API の版のまま。壊れていれば（API・同梱とも）休業日なし（土日だけ）・期限切れ扱い。同梱の版は自動更新しない。作り直すときは BigQuery を読める手元で `/api/calendar` の応答をそのまま書き、`npm test`（検証・全月の SQ の検査・合成の板の日付との一致）を通して PR（手順は README の「取引カレンダー」）。clone した人は BigQuery 無しでも同梱の版で動く
 - **画面**: ヘッダの前提に、API の版なら「取引カレンダー: optionchan の版（<版の日付>）・確定 <covered_until> まで」（`source` が `bigquery` 以外の API の版 = 供給元 `quotes` などは「API の版」。#154）、同梱の版なら「取引カレンダー: 同梱の版（<版の日付>）・確定 <covered_until> まで」（版の日付 = `version_at` の JST の日付）。評価時刻（JST の日付）が `covered_until` より後なら「カレンダー期限切れ（評価時刻が <covered_until> より後。休業日が漏れている可能性）」を警告色で、読めなければ「取引カレンダー: 読めない（SQ 日は土日だけで計算）」と「カレンダー期限切れ（カレンダーを読めない）」。`name`・`status` は画面に出さない
+- **板の日付との食い違い**（#412 の `calendar_sq`）: 板の限月・先物の `sq_date`・`last_trading_day`（サーバーが入れた値）を、画面の取引カレンダーの休業日で求めた値（`model/time.ts` の `sqDate`・`lastTradingDay`）と比べ、違えば市場ピルに `供給元の食い違い`（取引カレンダーの行に `板の SQ 日と取引カレンダーが違う（<限月> 板 MM/DD・カレンダー MM/DD）`。印は 1 つで 2 件目からは「ほか n 件」）。SQ 日が `covered_until` 以下の限月だけ、カレンダーを読めない（`ok = false`）ときは比べない（期限切れのタグが出る）。供給元を混ぜていなくても比べる（版の違いを見つけるため）。前提の文（上の「画面」）は変えない
 - **将来の候補**（後段）: カレンダーの localStorage への保存（最後に取れた版）、`?at=` のカレンダー、optionchan 側での取引カレンダーの自動取り込み（R3）
 
 ## 8. 置き場所（Q1。比較と推奨）
@@ -1734,6 +1737,10 @@ optionchan-gcp の bootstrap / prod を写すだけでは足りないもの。
   - `npm run ui:check -- --import`（`--flows` にも入る）が合成の CSV で確認表・入れた足・POST が出ないこと・列の対応の段を確かめる
 
 ## 変更履歴
+
+### 2026-12-12 供給元の名乗りと食い違いの印を画面に出す（#412 の画面側）
+
+- 7.4 に画面での名乗り（`browserSources`。`/api/sources` を読む時期・読めないときは `unknown`）・市場ピルの「供給元」の 6 行・食い違いの印（`sourceMismatches` の 4 種類・混ぜているの定義・閾値・タグ `供給元の食い違い`）、7.5 に `calendar_sq`
 
 ### 2026-12-12 供給元を領域ごとに選ぶ（#412）
 

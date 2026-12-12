@@ -355,6 +355,17 @@
   border-color: var(--accent);
 }
 
+/* 供給元の食い違いの印（#412。値の下に 1 行ずつ。色は .pill-full .warn） */
+.pf-mark {
+  display: block;
+}
+
+/* 供給元の値は折り返す（気配の一覧の名前は 40 文字まで。360px でも列からはみ出さない。#412） */
+.pf-src .v {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .pf-line.act {
   color: var(--ink);
 }

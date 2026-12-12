@@ -114,6 +114,12 @@ export interface LoadErrorView {
   reload?: true;
 }
 
+/**
+ * 板の出どころ（#412。供給元の名乗りに使う）: api = /api/chain、fixture = dev の合成の板（保存した合成の板の代用を含む）、
+ * file = ファイル選択、unknown = 呼び出し元が言わなかった
+ */
+export type ChainOrigin = 'api' | 'fixture' | 'file' | 'unknown';
+
 export interface State {
   chain: Chain | null;
   /**
@@ -123,6 +129,8 @@ export interface State {
   manualMarket: ManualMarket | null;
   /** 読み込んだ板の名前（fixture 名・ファイル名・API） */
   sourceLabel: string | null;
+  /** 表示中の板の出どころ（#412。板が無ければ null。保存しない） */
+  chainOrigin: ChainOrigin | null;
   /** 板を読み込んだ時刻（ブラウザの時計、epoch ミリ秒。#34。失敗しても前の値を保つ） */
   fetchedAt: number | null;
   /** 表示中の板は localStorage に保存した「最後に取れた板」（読み込みに失敗して代わりに使った。#23） */
@@ -212,6 +220,7 @@ export const initialState: State = {
   chain: null,
   manualMarket: null,
   sourceLabel: null,
+  chainOrigin: null,
   fetchedAt: null,
   boardStale: false,
   loading: false,
@@ -254,7 +263,7 @@ export interface LegPatch {
 export type Action =
   | { type: 'loading' }
   /** fetchedAt は App が Date.now() を渡す（reducer は時計を読まない。省略時は null） */
-  | { type: 'loaded'; chain: Chain; label: string; fetchedAt?: number }
+  | { type: 'loaded'; chain: Chain; label: string; fetchedAt?: number; origin?: ChainOrigin }
   /**
    * 読み込みの失敗。fallback は保存した最後の板（板が 1 枚も無いときだけ使う。#23）。
    * fetchedAt は保存した板の取得時刻、label はデータ元の表示
@@ -262,7 +271,7 @@ export type Action =
   | {
       type: 'loadFailed';
       error: LoadErrorView;
-      fallback?: { chain: Chain; label: string; fetchedAt: number };
+      fallback?: { chain: Chain; label: string; fetchedAt: number; origin?: ChainOrigin };
     }
   /** 取引カレンダー（/api/calendar）が届いた。板と独立（7.5） */
   | { type: 'calendarLoaded'; calendar: Calendar }
@@ -675,6 +684,7 @@ export function reduce(state: State, action: Action): State {
         ...state,
         chain,
         sourceLabel: action.label,
+        chainOrigin: action.origin ?? 'unknown',
         fetchedAt: action.fetchedAt ?? null,
         boardStale: false,
         // 足の市場（手入力の足の SQ・F、先物の足の SQ・価格）と市場の印は今の板から作り直す。
@@ -698,6 +708,7 @@ export function reduce(state: State, action: Action): State {
           chain: fallback.chain,
           label: fallback.label,
           fetchedAt: fallback.fetchedAt,
+          ...(fallback.origin && { origin: fallback.origin }),
         });
         return { ...s, loadError: action.error, boardStale: true };
       }
