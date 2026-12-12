@@ -119,6 +119,18 @@ def test_jscc_relations():
         assert q not in contract.OUTPUTS
 
 
+def test_jscc_settlement_is_subset_of_scenario():
+    # #415: 清算値の板は jscc_scenario と同じ表の列の部分集合（同じ型・必須。pnl・contract_size・aggregation_group は
+    # 読まない）
+    se, sc = contract.RELATIONS["jscc_settlement"], contract.RELATIONS["jscc_scenario"]
+    assert se.name == sc.name and se.schema_file == sc.schema_file
+    assert set(se.columns) <= set(sc.columns)
+    assert {c for c, _ in se.columns} == {"jscc_run_id", "product_code", "contract_type", "put_call_type",
+                                          "contract_period_code", "strike_price", "price"}
+    assert se.required == sc.required & {c for c, _ in se.columns}
+    assert not se.repeated and "jscc_settlement" not in contract.OUTPUTS
+
+
 def test_no_pending_relations():
     # #387: optionchan #168 の表（jscc_var_scenario_factor）は固定コミット f8d90be に入った = 照合しない表は無い
     assert not [q for q, r in contract.RELATIONS.items() if r.pending]

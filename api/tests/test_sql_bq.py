@@ -9,7 +9,8 @@ CI では動かさない（BigQuery の認証が要る）。手元で（ADC。gc
   128 MiB 以下。値は -s で表示。PR に記録する）
 - 結果の列名・型が contract.py の宣言（集計するクエリは OUTPUTS）と一致（dry run の job.schema）
 - option_bars（#319 AC 3）は前月の取引最終日の銘柄の一生（101 日。パーティション 1 個）。上限は 64 MiB
-- jscc_*（#382）は数日前の平日の 1 日のパーティション。jscc_scenario は限月の全行（約 131 MiB）で上限は 256 MiB
+- jscc_*（#382）は数日前の平日の 1 日のパーティション。jscc_scenario は限月の全行（約 131 MiB）で上限は 256 MiB。
+  jscc_settlement（#415）は pnl を除く 7 列（約 1.1 MB）で上限は 64 MiB
 - atm_cm_iv（#79 AC6）・future_bars（#190 AC-3）は足ごとの最大の範囲（1m 3 日・1h 100 日・1d 400 日 + 読み足しの
   11 日）でも見る
 """
@@ -156,5 +157,5 @@ def test_jscc_caps(runner):
     # jscc_var_scenario は 1 日のパーティション全部（約 131 MiB。#382）を読むので 256 MiB、ほかの 3 つは 64 MiB
     assert runner.maximum_bytes_billed("jscc_scenario") == 256 * MiB
     for name in ("jscc_runs", "jscc_scenario_set", "jscc_parameter", "jscc_factor", "jscc_runs_range",
-                 "jscc_factor_quality"):
+                 "jscc_factor_quality", "jscc_settlement"):
         assert runner.maximum_bytes_billed(name) == 64 * MiB

@@ -91,26 +91,43 @@ def future_ok(price) -> bool:
     return price is not None and price > 0
 
 
+def _fill(option_rows: Iterable[dict], future_price, quoted: Callable[[dict], bool]) -> tuple[int, int]:
+    """1 限月（last_trading_day の最小）の 0.95F ≤ K ≤ 1.05F で K が FILL_STRIKE_STEP の倍数の行（call・put を別に）
+    の (数, そのうち quoted が真の数)"""
+    rows = [r for r in option_rows if r.get("type") in (1, 2) and r.get("last_trading_day") is not None]
+    if not rows:
+        return 0, 0
+    m1 = min(r["last_trading_day"] for r in rows)
+    lo, hi = (1 - st.BAND) * future_price, (1 + st.BAND) * future_price
+    n = ok = 0
+    for r in rows:
+        k = r["target_price"]
+        if r["last_trading_day"] == m1 and lo <= k <= hi and k % st.FILL_STRIKE_STEP == 0:
+            n += 1
+            if quoted(r):
+                ok += 1
+    return n, ok
+
+
 def board_ok(option_rows: Iterable[dict], future_price) -> bool:
     """1 限月（last_trading_day の最小）の 0.95F ≤ K ≤ 1.05F で K が FILL_STRIKE_STEP（500 円）の倍数の行
     （call・put を別に数える）のうち、bid と ask が両方 NULL でない行の割合が FILL_RATIO 以上（分母 0 は不採用）。
     キリのいい行使価格だけを数えるのは、深夜の薄い夜は細かい刻みから気配が消えるため（#196）"""
     if not future_ok(future_price):
         return False
-    rows = [r for r in option_rows if r.get("type") in (1, 2) and r.get("last_trading_day") is not None]
-    if not rows:
-        return False
-    m1 = min(r["last_trading_day"] for r in rows)
-    lo, hi = (1 - st.BAND) * future_price, (1 + st.BAND) * future_price
-    n = both = 0
-    for r in rows:
-        k = r["target_price"]
-        if r["last_trading_day"] == m1 and lo <= k <= hi and k % st.FILL_STRIKE_STEP == 0:
-            n += 1
-            if r.get("bid") is not None and r.get("ask") is not None:
-                both += 1
+    n, both = _fill(option_rows, future_price, lambda r: r.get("bid") is not None and r.get("ask") is not None)
     num, den = st.FILL_RATIO
     return n > 0 and both * den >= n * num
+
+
+def settlement_ok(option_rows: Iterable[dict], future_price) -> bool:
+    """清算値の板（#415。K20）の判定: 先物の清算値段 > 0、board_ok と同じ帯・刻みの行のうち清算値段（bid = ask =
+    清算値段。> 0 でなければ null）のある行の割合が SETTLEMENT_FILL_RATIO 以上（分母 0 は不採用）"""
+    if not future_ok(future_price):
+        return False
+    n, priced = _fill(option_rows, future_price, lambda r: r.get("bid") is not None and r["bid"] > 0)
+    num, den = st.SETTLEMENT_FILL_RATIO
+    return n > 0 and priced * den >= n * num
 
 
 @dataclass(frozen=True)

@@ -256,6 +256,11 @@ class FakeRunner:
         if name == "jscc_factor":
             return [strip(r) for r in w.jscc_factors if r["business_date"] == d
                     and r["product_code"] in ("NK225E", "NK225F", "NK225MF", "NK225MCF")]
+        if name == "jscc_settlement":  # sql/jscc_settlement.sql と同じ絞り・7 列（#415）
+            cols = ("jscc_run_id", "product_code", "contract_type", "put_call_type", "contract_period_code",
+                    "strike_price", "price")
+            return [{k: r[k] for k in cols} for r in w.jscc_rows if r["business_date"] == d
+                    and r["product_code"] in ("NK225E", "NK225F") and r["contract_type"] in ("OOP", "FUT")]
         if name == "jscc_runs_range":
             return [dict(r) for r in w.jscc_runs if params["d0"] <= r["business_date"] <= d]
         if name == "jscc_factor_quality":
@@ -299,6 +304,65 @@ def jscc_world(w: "World", d: date, run_id="run-1", periods=("202612",), status=
                                 "strike_price": None, "contract_size": size, "aggregation_group": "IDX_IDX",
                                 "price": 30000.0, "pnl": [rnd.randint(-3_000_000, 3_000_000) // (1000 // size)
                                                           for _ in range(n)]})
+
+
+def black76(cp: str, f: float, k: float, t: float, sigma: float, r: float = 0.0) -> float:
+    """Black-76 の理論価格（合成の清算値段用。架空の F・IV）"""
+    import math
+
+    n = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))  # noqa: E731
+    sd = sigma * math.sqrt(t)
+    d1 = (math.log(f / k) + 0.5 * sd * sd) / sd
+    d2 = d1 - sd
+    df = math.exp(-r * t)
+    if cp == "C":
+        return df * (f * n(d1) - k * n(d2))
+    return df * (k * n(-d2) - f * n(-d1))
+
+
+# 合成の清算値段の限月（YYYYMM → 取引最終日。合成のカレンダーで）。202611 は D = 2026-11-20 より前に終わった限月
+SETTLEMENT_PERIODS = {"202611": date(2026, 11, 12), "202612": date(2026, 12, 10), "202701": date(2027, 1, 7),
+                      "202702": date(2027, 2, 10)}
+
+
+def settlement_world(w: "World", d: date, run_id="run-1", forward=30000.0, sigma=0.2, periods=SETTLEMENT_PERIODS,
+                     futures=("202612", "202703"), step=125, status="succeeded", add_run=True,
+                     price=None) -> None:
+    """World に基準日 d の清算値段（#415。jscc_var_scenario の OP・先物の行）を足す（架空の値: Black-76 で F・IV 一定、
+    1 円未満は 1 円）。F ±20% の step 円刻み。jscc_world と同じ日・run_id の行があればその銘柄は足さない（キーが重複
+    しない）。price(cp, pc, k, theo) で行の清算値段を差し替える（None を返せば NULL）。週次（YYYYMMW）の行・ミニ先物
+    の行も 1 つずつ足す（捨てられることの確認用）"""
+    import random
+
+    rnd = random.Random(7)
+    n = len(JSCC_TYPES)
+    if add_run:
+        w.jscc_runs.append({"business_date": d, "jscc_run_id": run_id, "status": status,
+                            "finished_at": datetime(d.year, d.month, d.day, 9, 40, tzinfo=UTC)})
+    have = {(r["product_code"], r["contract_period_code"], r["put_call_type"], r["strike_price"])
+            for r in w.jscc_rows if r["business_date"] == d and r["jscc_run_id"] == run_id}
+
+    def add(product, ctype, cp, pc, k, value):
+        if (product, cp, pc, k) in have:
+            return
+        w.jscc_rows.append({"business_date": d, "jscc_run_id": run_id, "product_code": product,
+                            "contract_type": ctype, "put_call_type": pc, "contract_period_code": cp,
+                            "strike_price": k, "contract_size": 1000 if product == "NK225E" else 100,
+                            "aggregation_group": "IDX_IDX", "price": value,
+                            "pnl": [rnd.randint(0, 2_000_000) for _ in range(n)]})
+
+    lo, hi = int(forward * 0.8) // step * step, int(forward * 1.2) // step * step
+    for cp, ltd in periods.items():
+        t = max((ltd - d).days, 1) / 365
+        for k in range(lo, hi + step, step):
+            for pc in ("C", "P"):
+                theo = max(1.0, round(black76(pc, forward, k, t, sigma)))
+                value = theo if price is None else price(cp, pc, k, theo)
+                add("NK225E", "OOP", cp, pc, Decimal(k), value)
+    for cp in futures:
+        add("NK225F", "FUT", cp, None, None, forward)
+    add("NK225E", "OOP", "202612W", "C", Decimal(30000), 10.0)
+    add("NK225MF", "FUT", "202612", None, None, forward + 5)
 
 
 FACTOR_NODES = [-5, -4, -3, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 3]

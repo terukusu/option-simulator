@@ -60,20 +60,22 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - `api/tests/test_service.py` の `test_roundtrip_quotes_only_board`: `bigquery` の経路で option_price の欠けうる列が全部 NULL の行 → `/api/chain` が `latest` の板（全キーあり、欠けは null）。`DATA_SOURCE=quotes` の経路は `api/tests/test_quotes.py`
 - 画面の縦・横スクロールと折り返し: `npm run ui:check -- --quotes-only`（手元の検査。dev の `/fixtures/latest.json` を気配だけの板に差し替える）
 
+清算値の板（`GET /api/settlement_chain`。#415・`docs/design.md` 13.1 K20）: 板が取れないときのフォールバックに、JSCC の 1600 版の清算値段から前営業日の板を同じ版 1 の形で返す。`reason: "settlement"`（この板だけの値。`/api/chain` は返さない）、`source: "jscc_settlement"`、`snapshot_at` = 清算値段の日 D の 15:45+09:00、`delayed_minutes: 0`、`spot` は null、`call` / `put` は `bid` = `ask` = `price` = `quotation` = 清算値段（清算値段が無い・0 以下の行は全キー null）と `quotation_date` = D、ほかの欠けうる項目（IV・グリーク・数量・建玉・約定の時刻）は null。`future.price` は D 15:45 の期近の四半期限月のラージ先物の清算値段（`price_time` は null）。OP は取引最終日 ≥ D の 2 限月。D は今日から 10 暦日の中で取り込みが succeeded の最新の日で、その日の板が使える板の判定（先物 > 0、±5%・500 円の倍数の行の清算値段の割合 ≥ 9/10）に落ちれば前の日には戻らず 503。今の板に無いキー `settlement_date`（D。`YYYY-MM-DD`）を足す（知らないキーは無視 = 前方互換。画面は今の必要証拠金の JSCC の基準日を D にそろえるのに使う）。読む表は 7.8（`jscc_ingest_runs`・`jscc_var_scenario`）と取引カレンダー（限月の取引最終日・先物の限月の規則）。API の作りは `api/README.md`
+
 取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は optionchan の表だけから作っており、他の供給元では 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
 
 ## 3. API の供給元のアダプタ
 
 `api/src/simulator_api/sources.py`:
 
-- `DataSource`（Protocol）: `chain()`（`/api/chain`）・`calendar()`（`/api/calendar`）・`atm_iv(req)`・`atm_daily()`・`future_bars(req)`（#190）・`option_bars(req)`（#319）・`jscc_scenarios(req)`（#382。JSCC の VaR パラメータ。今の必要証拠金）。失敗は `service.Unavailable`（503 `{"error":"unavailable"}`。理由の符号だけをログに）か任意の例外（503・ログは型だけ）
+- `DataSource`（Protocol）: `chain()`（`/api/chain`）・`calendar()`（`/api/calendar`）・`atm_iv(req)`・`atm_daily()`・`future_bars(req)`（#190）・`option_bars(req)`（#319）・`jscc_scenarios(req)`（#382。JSCC の VaR パラメータ。今の必要証拠金）・`jscc_factors(req)`（#387）・`settlement_chain()`（#415。清算値段から作る前営業日の板。JSCC の領域。無い供給元は 503 の `no_source`）。失敗は `service.Unavailable`（503 `{"error":"unavailable"}`。理由の符号だけをログに）か任意の例外（503・ログは型だけ）
 - JSCC の VaR パラメータ（`/api/jscc_scenarios`。#382）は `bigquery` の供給元だけ（optionchan の JSCC の 4 表）。`file`・`quotes` は 200 の `{status: "unavailable", reason: "no_source"}` を返し、画面は今の必要証拠金を概算に戻して理由（データ元に JSCC のデータが無い）を出す。新しい供給元で JSCC のデータを持たないときも同じ（`service.jscc_unavailable`）。当て直しの r・g（`/api/jscc_factors`。#387。optionchan が JSCC の表から当てはめた派生の表）も同じ扱い（`file`・`quotes` は `no_source`、画面はシナリオの点・テール・追証の線を概算に戻す）。`no_source` になるのは `file`・`quotes` の既定（`DATA_SOURCE_JSCC` を指定しないとき）だけで、`DATA_SOURCE_JSCC=bigquery`（`GCP_PROJECT` が要る）を足せば板が `file`・`quotes` でも JSCC の計算になる（#414。応答は全領域 `bigquery` と同じ。JSCC の表を自分で用意するときの契約は 7.8）
 - `BUILDERS`: 環境変数 `DATA_SOURCE` の値 → 実装（`bigquery` = `ChainService`、`file` = `FileChainService`、`quotes` = `QuotesFileService`）。キーは `settings.DATA_SOURCES` と同じ（`api/tests/test_sources.py`）。未知の値は起動時にエラー
 - `bigquery` の読み方・クエリ・キャッシュ・single-flight・`MAX_BYTES_BILLED` は #154 で変えていない（`docs/design.md` 7.2・7.3）
 
 ### 3.1 領域ごとの供給元（#412・[ADR-0015](adr-0015-data-source-per-domain.md)）
 
-領域ごとに供給元がばらばらでありうる前提で、`DataSource` の 8 関数を 6 つの **領域**（同じ時点・同じ定義で揃っていないと計算が崩れる単位）に分け、領域ごとに環境変数で値を選べる。名前は `settings.DOMAINS`、取れる値は `settings.DOMAIN_KINDS` の 1 か所:
+領域ごとに供給元がばらばらでありうる前提で、`DataSource` の 9 関数を 6 つの **領域**（同じ時点・同じ定義で揃っていないと計算が崩れる単位）に分け、領域ごとに環境変数で値を選べる。名前は `settings.DOMAINS`、取れる値は `settings.DOMAIN_KINDS` の 1 か所:
 
 | 領域 | 環境変数 | 中身（関数） | 取れる値 |
 |---|---|---|---|
@@ -82,7 +84,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 | `iv`（IV 推移） | `DATA_SOURCE_IV` | `atm_iv` | `bigquery` / `none` |
 | `daily`（日次の値） | `DATA_SOURCE_DAILY` | `atm_daily` | `bigquery` / `none` |
 | `bars`（足） | `DATA_SOURCE_BARS` | `future_bars`・`option_bars` | `bigquery` / `none` |
-| `jscc`（JSCC） | `DATA_SOURCE_JSCC` | `jscc_scenarios`・`jscc_factors`（同じ回の取り込みで揃っていないと使えない） | `bigquery` / `none` |
+| `jscc`（JSCC） | `DATA_SOURCE_JSCC` | `jscc_scenarios`・`jscc_factors`（同じ回の取り込みで揃っていないと使えない）・`settlement_chain`（清算値段から作る前営業日の板。#415） | `bigquery` / `none` |
 
 - 領域の変数が無い・空なら `DATA_SOURCE` から決める（`DATA_SOURCE` と領域の変数はどちらも前後の空白を落として読む。解決した 6 領域の値は起動時にログ `data_sources` に種類だけ出す）（今と同じ応答になる対応表。`settings.LEGACY_DOMAINS`）:
 
@@ -92,9 +94,9 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
   | `file` | `file` | `none` | `none` |
   | `quotes` | `quotes` | `file` | `none` |
 
-- `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
+- `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`、清算値の板は 503。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
 - 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`。エラーの文は許される値を並べる（入力値は入れない）
-- 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。8 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
+- 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。9 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足・清算値の板は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
 - 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
 - 例（手元）: 板は自分の気配の一覧、JSCC と過去データは BigQuery = `DATA_SOURCE_CHAIN=quotes QUOTES_FILE=… CALENDAR_FILE=… GCP_PROJECT=…`（他の領域は既定の `bigquery`）
 - 画面の名乗り: ブラウザは API の板を読むときに `/api/sources` を読み（`data/sources.ts`。読めた値は保つ。読めなければ全領域「不明」で止まらず、次の [最新] で読み直す）、実際に読んだ出どころ（dev の合成・ファイル選択の板・同梱のカレンダー）と合わせて、市場ピルの詳細に「供給元」の 6 行を出す（`ui/view/sources.ts`。設計 7.4）
@@ -361,11 +363,11 @@ JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元�
 
 ### 7.8 JSCC のインターフェイスの契約（#414。K18・K19）
 
-JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の形。optionchan を使わずに JSCC の表を自分で用意する人（自分の取り込み・変換で同じ表を作る人）は、この形に合わせれば `/api/jscc_scenarios`・`/api/jscc_factors` がそのまま動き、板の供給元（`bigquery` / `file` / `quotes`）によらず画面の今の必要証拠金・シナリオの点・テール・追証の線が JSCC の計算になる（全領域 `bigquery` と同じ応答 = `api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`）。
+JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の形。optionchan を使わずに JSCC の表を自分で用意する人（自分の取り込み・変換で同じ表を作る人）は、この形に合わせれば `/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`（清算値段から作る前営業日の板。#415。同じデータセットの取引カレンダー `trading_calendar_latest` も読む。無ければ 503）がそのまま動き、板の供給元（`bigquery` / `file` / `quotes`）によらず画面の今の必要証拠金・シナリオの点・テール・追証の線が JSCC の計算になる（全領域 `bigquery` と同じ応答 = `api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`）。
 
-- **正は `api/src/simulator_api/contract.py`**（JSCC の 7 つの Relation。同じ表を読む Relation がある）。下の 5 つの表は、その表名・列・型・必須・配列と一致する（`api/tests/test_contract.py` の `test_jscc_contract_doc_matches_relations`。列を足す・消すと落ちる）。読むのは書いた列だけで、ほかの列があってもよい
+- **正は `api/src/simulator_api/contract.py`**（JSCC の 8 つの Relation。同じ表を読む Relation がある）。下の 5 つの表は、その表名・列・型・必須・配列と一致する（`api/tests/test_contract.py` の `test_jscc_contract_doc_matches_relations`。列を足す・消すと落ちる）。読むのは書いた列だけで、ほかの列があってもよい
 - 型は BigQuery の schema の表記。**必須** = REQUIRED（コードが非 NULL を前提にする）、**配列** = REPEATED。どちらでもない列は NULLABLE でよい。ただし NULLABLE の列でも、`scenarios`・`confidence_level`・`stress_scenario_number`・`pnl` は値が無い（空・長さ違いを含む）と `inconsistent`、`r` は値が無い・長さ違いの行を使わない（その限月は `missing`）、`price` は NULL の OP を画面が `missing` にする
-- **絞り込み**: 5 表とも `business_date`（DATE）と `file_version`（STRING）の列を持つ（下の表に行が無い表でも WHERE で使う）。どの表も `business_date`（DATE。JSCC の営業日。日のパーティションにする。要求の基準日と等号、遡りは範囲）と `file_version`（STRING。公開ファイルの版。`'1600'` だけを読む）。`jscc_var_scenario`・`jscc_var_scenario_factor` はさらに `product_code IN ('NK225E', 'NK225F', 'NK225MF', 'NK225MCF')`（月次の OP とラージ・ミニ・マイクロの先物）、`jscc_var_scenario` は限月 `contract_period_code`（`YYYYMM` の文字列）、`jscc_var_parameter` は `record_id = 0`・`aggregation_group = 'IDX_IDX'`
+- **絞り込み**: 5 表とも `business_date`（DATE）と `file_version`（STRING）の列を持つ（下の表に行が無い表でも WHERE で使う）。どの表も `business_date`（DATE。JSCC の営業日。日のパーティションにする。要求の基準日と等号、遡りは範囲）と `file_version`（STRING。公開ファイルの版。`'1600'` だけを読む）。`jscc_var_scenario`・`jscc_var_scenario_factor` はさらに `product_code IN ('NK225E', 'NK225F', 'NK225MF', 'NK225MCF')`（月次の OP とラージ・ミニ・マイクロの先物）、`jscc_var_scenario` は限月 `contract_period_code`（`YYYYMM` の文字列。清算値の板は限月で絞らず `product_code IN ('NK225E', 'NK225F')`・`contract_type IN ('OOP', 'FUT')` の全限月の 7 列 = `pnl` を読まない）、`jscc_var_parameter` は `record_id = 0`・`aggregation_group = 'IDX_IDX'`
 - **取り込みの記録と照らし方**: 基準日の `jscc_ingest_runs` のうち `status = 'succeeded'` で `finished_at` が最新の行の `jscc_run_id` を、その日の取り込みとする（無ければ `not_ready`）。ほかの表の行の `jscc_run_id` がそれと違えば `inconsistent`（取り直しの途中など。応答は 200 の `unavailable`）。1 回の取り込みで 4 表（と r・g の表）を同じ `jscc_run_id` で書く
 - **遡り**（`/api/jscc_factors`。ADR-0014）: 基準日の r・g が使えなければ、基準日を含め、基準日から 21 暦日（`settings.JSCC_FACTOR_RANGE_DAYS`）の中で succeeded の取り込みがある日（取引カレンダーではなく `jscc_ingest_runs` の日）を新しい順に 10 日（`JSCC_FACTOR_MAX_BACK`）まで探す。使える日 = 要求の限月の行（OP・先物のどちらか）がそろい、`NK225E` の行の `check_median_rel` が 5%（`JSCC_FACTOR_MAX_MEDIAN_REL`）以下（NULL は使う。先物だけの限月の行は見ない）。どれも使えなければ `no_recent`
 - **r・g の作り方**（K19）: `jscc_var_scenario_factor` は optionchan が `jscc_var_scenario` から毎日当てはめる派生の表。手順・入力・定数は 7.4（optionchan の `docs/data.md`「JSCC のシナリオの r・g の当てはめ（#168）」と `apps/ingest/src/optionchan_ingest/jscc_factor.py`）。simulator は当てはめない。`/api/jscc_factors` もシナリオの並び・信頼水準・ストレスの本数は同じ日の `jscc_var_scenario_set`・`jscc_var_parameter` から読む（`jscc_run_id` が違えば `inconsistent`）。r・g を作らないときも、この表は（行が空のまま）置く。行が無ければ `/api/jscc_factors` は `no_recent` で、画面はシナリオの点・テール・追証の線を概算に戻す（今の必要証拠金は 4 表だけで JSCC の計算になる）。表そのものが無いとクエリが失敗して 503（画面は「読めない」）になる
@@ -410,7 +412,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 | `strike_price` | NUMERIC | — | — | 行使価格（円。整数。OP だけ。先物は NULL）。画面の足の `k` と一致して引く |
 | `contract_size` | INTEGER | 必須 | — | 取引単位（1 枚あたりの倍率。ラージ 1,000・ミニ 100・マイクロ 10） |
 | `aggregation_group` | STRING | 必須 | — | 集計グループ（`IDX_IDX`。ほかのグループの銘柄は無い扱い） |
-| `price` | FLOAT | — | — | 清算値段（円 / 1 単位。先物・OP とも。OP は清算値の NOV の元。NULL の OP は無い扱い = `missing`） |
+| `price` | FLOAT | — | — | 清算値段（円 / 1 単位。先物・OP とも。OP は清算値の NOV の元。NULL の OP は無い扱い = `missing`。清算値の板（#415）の `bid` = `ask`。NULL・0 以下はその行の気配なし） |
 | `pnl` | INTEGER | — | 配列 | シナリオの値（**1 枚あたりの円**。`contract_size` を掛けた後。先物はシナリオの損益、OP はシナリオ後の評価額）。長さ = `scenarios` の本数、添字 = シナリオの添字 |
 
 #### `jscc_var_scenario_factor`（当て直しの r・g。1 行 = 日 × 商品 × 限月。K19）

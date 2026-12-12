@@ -21,6 +21,7 @@ from support import (
     jst,
     load_fixture,
     opt_row,
+    settlement_world,
     synth_board,
 )
 from test_quotes import quotes_from_board
@@ -78,10 +79,10 @@ def test_quotes_settings_from_env():
 
 # ---- 領域ごとの供給元（#412・ADR-0015） ----
 
-ALL_METHODS = (*METHODS, "jscc_scenarios", "jscc_factors")
+ALL_METHODS = (*METHODS, "jscc_scenarios", "jscc_factors", "settlement_chain")
 NOW = jst(2026, 11, 20, 10, 0)  # 架空の金曜の日中（JSCC の基準日の範囲の中）
 JSCC_DAY = date(2026, 11, 20)
-# 8 エンドポイント（JSCC は基準日 = JSCC_DAY。銘柄・限月は合成の 4 表にあるもの）
+# 9 エンドポイント（JSCC は基準日 = JSCC_DAY。銘柄・限月は合成の 4 表にあるもの。清算値の板は #415）
 REQUESTS = (
     ("chain", "/api/chain"),
     ("calendar", "/api/calendar"),
@@ -91,6 +92,7 @@ REQUESTS = (
     ("bars", "/api/option_bars?ltd=2026-12-10&k=30000&type=put&tf=1h"),
     ("jscc", "/api/jscc_scenarios?date=2026-11-20&i=NK225E-202612-P-30000"),
     ("jscc", "/api/jscc_factors?date=2026-11-20&p=202612"),
+    ("jscc", "/api/settlement_chain"),
 )
 
 
@@ -106,6 +108,7 @@ def world() -> World:
     w.opt = [opt_row(NOW - timedelta(hours=h), ltd=date(2026, 12, 10)) for h in range(1, 6)]
     jscc_world(w, JSCC_DAY)
     jscc_factor_world(w, JSCC_DAY)
+    settlement_world(w, JSCC_DAY, add_run=False)  # 同じ取り込みの清算値段（#415）
     return w
 
 
@@ -165,13 +168,18 @@ def test_combinations_count():
 
 @pytest.mark.parametrize("combo", COMBOS, ids=["-".join(c) for c in COMBOS])
 def test_every_combination_answers(files, combo):
-    """どの組み合わせでも 8 本が例外なく応答し、none の領域は 503 か no_source、他は 200"""
+    """どの組み合わせでも 9 本が例外なく応答し、none の領域は 503 か no_source、他は 200"""
     overrides = tuple(zip(st.DOMAINS, combo, strict=True))
     client, _ = app_for(settings(files, overrides=overrides))
     kinds = dict(overrides)
     for domain, url in REQUESTS:
         res = client.get(url)
-        if domain == "jscc":
+        if url == "/api/settlement_chain":  # 板の JSON（JSCC の領域。none は 503）
+            if kinds[domain] == "none":
+                assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}, url
+            else:
+                assert res.status_code == 200 and res.get_json()["reason"] == "settlement", url
+        elif domain == "jscc":
             assert res.status_code == 200, url
             obj = res.get_json()
             if kinds[domain] == "none":
