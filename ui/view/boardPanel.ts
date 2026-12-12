@@ -31,6 +31,7 @@ import {
 import { FAIR_LABEL as FAIR_LABEL_TEXT, type FairView, fairViewOf } from './fairValue';
 import { DASH, fmtNum } from './format';
 import type { HeaderMonthView } from './header';
+import { isSpreadless } from './settlement';
 
 export type BoardPanelColumns = 9 | 7 | 5;
 
@@ -230,6 +231,8 @@ export function boardRowTexts(
     rows.map((r) => r.k),
   );
   const out = new Map<number, BoardRowText>();
+  // 清算値の板（bid = ask。#415）は理論価格の気配の中の位置を出さない
+  const spreadless = isSpreadless(chain);
   rows.forEach((r, i) => {
     const marks = rowMarkLabels(r).map((t) => mark(ROW_MARK_KIND[t] ?? 'unstable', t));
     const k = fmtNumFast(r.k);
@@ -239,6 +242,7 @@ export function boardRowTexts(
         c.bid,
         c.ask,
         fmtNumFast,
+        spreadless,
       );
     const call = sideText(k, 'call', r.call, fair('call', r.call));
     const put = sideText(k, 'put', r.put, fair('put', r.put));

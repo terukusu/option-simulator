@@ -41,7 +41,9 @@ const r = (v: number, d: number) => {
 };
 const fin = (v: number) => Number.isFinite(v);
 
-function sourceOf(s: string | null): AiContext['snapshot']['source'] {
+/** 文脈の板の出どころ: 清算値の板（reason settlement。#415）は settlement、ほかは板の source から */
+function sourceOf(reason: string, s: string | null): AiContext['snapshot']['source'] {
+  if (reason === 'settlement') return 'settlement';
   if (s === 'bigquery' || s === 'synthetic' || s === 'manual') return s;
   return 'file';
 }
@@ -94,7 +96,7 @@ export function buildAiContext(env: AiToolEnv): AiContext {
   const ctx: AiContext = {
     snapshot: {
       snapshot_at: chain.snapshotAtText,
-      source: sourceOf(chain.source),
+      source: sourceOf(chain.reason, chain.source),
       delayed_minutes: Math.min(Math.max(Math.round(chain.delayedMinutes), 0), 60),
     },
   };

@@ -6,7 +6,8 @@
  *   scenario_types: "HH…S", instruments: [{ key, aggregation_group, contract_size, price, pnl: [int…] }], missing: [key…] }`
  * - 応答（unavailable）: `{ schema_version: 1, status: "unavailable", reason, business_date }`。reason = not_ready（基準日の
  *   取り込みが済んでいない）/ inconsistent（表の間で取り込みの ID が違う = 取り直しの途中）/ no_source（供給元に無い）
- * - 基準日 = 板の時刻の取引日の前営業日（証券会社の必要委託は前営業日の清算値で 1 日固定）。取引日 = 板の時刻の JST の
+ * - 基準日 = 板の時刻の取引日の前営業日（証券会社の必要委託は前営業日の清算値で 1 日固定）。清算値の板（#415）は板の
+ *   値と同じ清算値段の日（chainJsccBaseDate）。取引日 = 板の時刻の JST の
  *   日付、17:00 以降（夜間）か休業日なら次の営業日。休業日は取引カレンダーの版の全行（祝日取引の日は JSCC の営業日に
  *   数えない読み）
  * - サーバーは api/src/simulator_api/jscc.py
@@ -78,6 +79,23 @@ export function jsccBaseDate(
   if (!Number.isFinite(t)) return null;
   const base = previousBusinessDay(tradingDayOf(t, holidays), holidays);
   return minDate === null || base >= minDate ? base : null;
+}
+
+/**
+ * 板の今の必要証拠金の JSCC の基準日（#415）。清算値の板（reason settlement）は板の値と同じ清算値段の日（settlementDate）、
+ * それ以外の板は jsccBaseDate(板の時刻)（板の時刻の取引日の前営業日）。minDate より前・決まらなければ null
+ */
+export function chainJsccBaseDate(
+  chain: { snapshotAt: number; reason: string; settlementDate: string | null },
+  holidays: Holidays,
+  minDate: string | null = JSCC_MIN_DATE,
+): string | null {
+  if (chain.reason === 'settlement') {
+    const d = chain.settlementDate;
+    if (d === null || !isIsoDate(d)) return null;
+    return minDate === null || d >= minDate ? d : null;
+  }
+  return jsccBaseDate(chain.snapshotAt, holidays, minDate);
 }
 
 /**

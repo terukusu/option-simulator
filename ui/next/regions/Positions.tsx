@@ -80,13 +80,26 @@ const fmtQty = (v: number) => fmtNum(v);
  */
 export function Positions(p: Props) {
   const { c, push, selectedLeg } = p;
-  const { state, dispatch, positions: model, pnlBase, metrics, hedgeView, settings } = c;
+  const {
+    state,
+    dispatch,
+    positions: model,
+    pnlBase,
+    metrics,
+    hedgeView,
+    settings,
+    spreadless,
+  } = c;
   const rows = useMemo(() => (model ? positionRows(model) : []), [model]);
   const scen = useMemo(
     () => (model ? scenarioLegsByRow(model, pnlBase, metrics) : []),
     [model, pnlBase, metrics],
   );
-  const spreads = useMemo(() => (model ? legSpreadCosts(model, settings) : []), [model, settings]);
+  // 清算値の板（bid = ask。#415。controller の spreadless）は足のスプレッドコストを「—」
+  const spreads = useMemo(
+    () => (model ? legSpreadCosts(model, settings, spreadless) : []),
+    [model, settings, spreadless],
+  );
   const hedge = useMemo(
     () => (hedgeView ? hedgeSummary(hedgeView, rows.length) : null),
     [hedgeView, rows.length],

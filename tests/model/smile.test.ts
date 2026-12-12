@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeChain } from '../../data/normalize';
 import { black76Price } from '../../model/black76';
 import { isTightNode } from '../../model/fairValue';
 import { impliedVol } from '../../model/iv';
@@ -17,6 +18,7 @@ import {
   wingMonotoneBound,
   wingRegressionSlope,
 } from '../../model/smile';
+import { buildSettlementChainJson } from '../../scripts/synthBoard';
 import { makeStrikes, makeSvi, rng, type SviParams, synthChain } from '../support/synthChain';
 
 const F = 67810;
@@ -738,5 +740,54 @@ describe('合成の板: 翼の回帰は端の 2 本より真の価格に近い�
     expect(reg).toBeLessThanOrEqual(two);
     // 下限が効いている（下限なしでは増える）ことも固定
     expect(free).toBeGreaterThan(two);
+  });
+});
+
+describe('裁定のチェック: 幅 0 の行（bid = ask。清算値の板。#415 AC8）', () => {
+  const T1 = 30.5 / 365;
+  // 中央が凹んだスマイル（呼値の許容でも違反が出る形）
+  const bumpy = new PiecewiseLinearSmile(
+    [
+      { x: -0.05, w: 0.5 * 0.5 * T1 },
+      { x: 0, w: 0.1 * 0.1 * T1 },
+      { x: 0.05, w: 0.5 * 0.5 * T1 },
+    ],
+    T1,
+  );
+  const ks = Array.from({ length: 41 }, (_, i) => 64000 + i * 200);
+
+  it('bid = ask の行は幅 0 でなく呼値の 2 倍を幅に使う（丸めた 1 点の誤差 ±呼値/2 をバタフライの中央でも覆う）', () => {
+    // 各行 bid = ask = 理論値を 1 円に丸めた値（清算値段と同じ形。呼値（5・10 円）に丸めた板は次のテストの fixture で見る）
+    const rows = ks.map((k) => {
+      const v = bumpy.sigma(Math.log(k / 67810));
+      const c = Math.max(Math.round(black76Price('call', 67810, k, T1, v, 0.005)), 1);
+      const p = Math.max(Math.round(black76Price('put', 67810, k, T1, v, 0.005)), 1);
+      return { k, call: { bid: c, ask: c, last: c }, put: { bid: p, ask: p, last: p } };
+    });
+    const zero = checkArbitrage(bumpy, ks, 67810, T1, 0.005, rows);
+    // 幅 0 のまま（許容 0）なら丸めの誤差で違反になりうる。許容は呼値ベースで正（1 円の格子なら 2 円以上）
+    expect(zero.length).toBeGreaterThan(0);
+    for (const v of zero) {
+      expect(v.allowance).toBeGreaterThanOrEqual(v.kind === 'butterfly' ? 3 : 2);
+      expect(v.amount).toBeGreaterThan(v.allowance);
+    }
+    // 同じ値で幅 1 円の気配（bid = 値 − 1）なら許容は幅の和の半分（今の規則のまま）
+    const wide = rows.map((r) => ({
+      ...r,
+      call: { ...r.call, bid: r.call.bid - 1 },
+      put: { ...r.put, bid: r.put.bid - 1 },
+    }));
+    for (const v of checkArbitrage(bumpy, ks, 67810, T1, 0.005, wide)) {
+      expect(v.allowance).toBe(v.kind === 'butterfly' ? 1.5 : 1);
+    }
+  });
+
+  it('合成の清算値の板（Black-76 の値を呼値に丸めた。scripts/synthBoard.ts）で違反 0 件', () => {
+    const chain = normalizeChain(buildSettlementChainJson());
+    expect(chain.months.length).toBe(2);
+    for (const m of chain.months) {
+      expect(m.smile).not.toBeNull();
+      expect(m.violations).toEqual([]);
+    }
   });
 });

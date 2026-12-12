@@ -52,6 +52,8 @@ export interface SmileRegionProps {
   scenario: Scenario | null;
   /** 金額の単位（指標のタイルと同じ。効率の読み取りの証拠金。#259 S-6） */
   unit: AmountUnit;
+  /** 清算値の板（bid = ask。#415）= 理論価格の気配の中の位置を出さない（useAppController の spreadless） */
+  spreadless: boolean;
   dispatch: (a: Action) => void;
   onAdd: MarketAdd;
   marketSeg: ComponentChildren;
@@ -82,7 +84,7 @@ function SmileView(p: SmileRegionProps) {
     });
   };
   const effShown = p.effOn && p.eff !== null;
-  const act = month ? smileAct(month, pick, chain.r, effShown) : null;
+  const act = month ? smileAct(month, pick, chain.r, effShown, p.spreadless) : null;
   // 効率の線の凡例（#259 S-1）: 今の線はシナリオの点が今でないときだけ（SmilePlot と同じ条件）
   const legend = smileLegend(
     basis,

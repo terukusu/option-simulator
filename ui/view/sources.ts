@@ -45,7 +45,9 @@ export function browserSources(i: BrowserSourcesInput): SourceNames {
           ? 'synthetic'
           : i.chainOrigin === 'file'
             ? 'local_file'
-            : 'unknown';
+            : i.chainOrigin === 'settlement'
+              ? 'jscc_settlement'
+              : 'unknown';
   const calendar: SourceName = i.calendarOrigin === 'api' ? i.api.calendar.kind : 'bundled';
   const rest = (d: 'iv' | 'daily' | 'bars' | 'jscc'): SourceName =>
     i.devFixtures ? 'synthetic' : i.api[d].kind;
@@ -69,9 +71,18 @@ export const SOURCE_ROW_LABEL: Readonly<Record<DomainId, string>> = {
   jscc: 'JSCC',
 };
 
-/** 供給元の文言（内部の識別子は出さない）。quotes は板の source を括弧に（無ければ `気配の一覧`） */
-export function sourceNameText(n: SourceName, boardSource: string | null): string {
+/**
+ * 供給元の文言（内部の識別子は出さない）。quotes は板の source を括弧に（無ければ `気配の一覧`）、清算値の板は清算値段の日を
+ * 括弧に（`JSCC の清算値（MM/DD）`。日が無ければ `JSCC の清算値`。#415）
+ */
+export function sourceNameText(
+  n: SourceName,
+  boardSource: string | null,
+  settlementDate: string | null = null,
+): string {
   switch (n) {
+    case 'jscc_settlement':
+      return settlementDate ? `JSCC の清算値（${md(settlementDate)}）` : 'JSCC の清算値';
     case 'bigquery':
       return 'optionchan';
     case 'file':
@@ -132,6 +143,8 @@ export interface SourceRowsInput {
   asOf: SourceAsOf;
   /** 板の source（quotes の文言に使う。板が無ければ null） */
   boardSource: string | null;
+  /** 清算値の板の清算値段の日（YYYY-MM-DD。#415。それ以外の板・板なしは null か省略） */
+  settlementDate?: string | null;
   mismatches: readonly SourceMismatch[];
 }
 
@@ -171,8 +184,14 @@ export function sourceRows(i: SourceRowsInput): PillSourceRow[] {
     const asOf = asOfText(d, i.asOf) ?? DASH;
     return {
       k: SOURCE_ROW_LABEL[d],
-      v: sourceNameText(name, i.boardSource),
-      note: name === 'none' ? null : `（${asOf}${since ? `・${since}〜` : ''}）`,
+      v: sourceNameText(name, i.boardSource, i.settlementDate ?? null),
+      // 清算値の板は日付を供給元の文言に入れるので、いつの値かは時刻だけ（`（15:45）`）
+      note:
+        name === 'none'
+          ? null
+          : name === 'jscc_settlement' && i.asOf.chain !== null
+            ? `（${mdHm(i.asOf.chain).slice(6)}）`
+            : `（${asOf}${since ? `・${since}〜` : ''}）`,
       marks: i.mismatches.filter((m) => m.domain === d).map((m) => m.text),
     };
   });

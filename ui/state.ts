@@ -116,9 +116,10 @@ export interface LoadErrorView {
 
 /**
  * 板の出どころ（#412。供給元の名乗りに使う）: api = /api/chain、fixture = dev の合成の板（保存した合成の板の代用を含む）、
- * file = ファイル選択、unknown = 呼び出し元が言わなかった
+ * file = ファイル選択、settlement = 今の板が取れないときに読んだ JSCC の清算値段の板（/api/settlement_chain。dev は合成の
+ * 清算値の板。保存した清算値の板を含む。#415）、unknown = 呼び出し元が言わなかった
  */
-export type ChainOrigin = 'api' | 'fixture' | 'file' | 'unknown';
+export type ChainOrigin = 'api' | 'fixture' | 'file' | 'settlement' | 'unknown';
 
 export interface State {
   chain: Chain | null;

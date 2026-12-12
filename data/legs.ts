@@ -19,6 +19,7 @@ import {
   type FutureMarket,
   type FutureProduct,
   type Holidays,
+  jstInstant,
   type MarketContext,
   monthlyExpiry,
   type OptionExpiryMarket,
@@ -361,5 +362,9 @@ export function buildMarketContext(chain: Chain, opts: MarketContextOptions = {}
     x0: axisOrigin(chain, opts.atmBasis ?? 'B'),
     options,
     futures,
+    // 清算値の板（#415）: 今の必要証拠金の基準日は清算値段の日 D（chainJsccBaseDate）。当て直しの状態 S の基準日も D から
+    // 数える（D 15:45 の板の時刻のままだと D−1 になる）
+    ...(chain.reason === 'settlement' &&
+      chain.settlementDate !== null && { jsccFrom: jstInstant(chain.settlementDate, 17, 0) }),
   };
 }

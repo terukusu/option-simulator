@@ -33,7 +33,7 @@
 
 ## 2. 板の契約（板の JSON の必須 / 欠けうる）
 
-データ形式はバージョン 1 のまま（`schema_version: 1`。キーは省略しない。欠けは null。省略してよいのは `source`・`quotation`・`quotation_date`・`is_atm` だけ。知らないキーは無視）。下の「欠けうる」は、**供給元によって全行 null でよい**項目。
+データ形式はバージョン 1 のまま（`schema_version: 1`。キーは省略しない。欠けは null。省略してよいのは `source`・`settlement_date`（清算値の板だけ。#415）・`quotation`・`quotation_date`・`is_atm` だけ。知らないキーは無視）。下の「欠けうる」は、**供給元によって全行 null でよい**項目。
 
 | 項目 | 区分 | 欠けたときの画面 |
 |---|---|---|
@@ -47,7 +47,7 @@
 | `iv`（約定 IV） | 欠けうる | 使っていない（運ぶだけ） |
 | `delta`・`gamma`・`theta`・`vega`（データ元のグリーク） | 欠けうる | 画面のグリークは Black-76 で自前。手元の照合（AC7。`data/sourceGreeks.ts`）が出ないだけ |
 | `volume`・`positions` | 欠けうる | 使っていない（運ぶだけ） |
-| `quotation`・`quotation_date` | 任意・欠けうる | 「清算値」モード（後段）用。今は運ぶだけ |
+| `quotation`・`quotation_date` | 任意・欠けうる | 「清算値」モード（後段）用。今は運ぶだけ。清算値の板（下。#415）では清算値段（= `bid` = `ask`）と清算値段の日 |
 | `is_atm` | 任意・欠けうる | IV 推移の「今」の 1 点（optionchan と同じ定義の iv30。`model/constantMaturity.ts`。`bid_iv`・`ask_iv` も使う）が出ない（誤った点は出さない。シナリオの水準の基準は最新の足の終値になる）。ATM の判定は自前（5.9）なので影響なし |
 | `spot.price`・`spot.price_time` | 欠けうる（キーは必須） | ヘッダの「日経平均」が — |
 | `source` | 任意 | ヘッダの「データ元」に出す |
@@ -61,6 +61,8 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - 画面の縦・横スクロールと折り返し: `npm run ui:check -- --quotes-only`（手元の検査。dev の `/fixtures/latest.json` を気配だけの板に差し替える）
 
 清算値の板（`GET /api/settlement_chain`。#415・`docs/design.md` 13.1 K20）: 板が取れないときのフォールバックに、JSCC の 1600 版の清算値段から前営業日の板を同じ版 1 の形で返す。`reason: "settlement"`（この板だけの値。`/api/chain` は返さない）、`source: "jscc_settlement"`、`snapshot_at` = 清算値段の日 D の 15:45+09:00、`delayed_minutes: 0`、`spot` は null、`call` / `put` は `bid` = `ask` = `price` = `quotation` = 清算値段（清算値段が無い・0 以下の行は全キー null）と `quotation_date` = D、ほかの欠けうる項目（IV・グリーク・数量・建玉・約定の時刻）は null。`future.price` は D 15:45 の期近の四半期限月のラージ先物の清算値段（`price_time` は null）。OP は取引最終日 ≥ D の 2 限月。D は今日から 10 暦日の中で取り込みが succeeded の最新の日で、その日の板が使える板の判定（先物 > 0、±5%・500 円の倍数の行の清算値段の割合 ≥ 9/10）に落ちれば前の日には戻らず 503。今の板に無いキー `settlement_date`（D。`YYYY-MM-DD`）を足す（知らないキーは無視 = 前方互換。画面は今の必要証拠金の JSCC の基準日を D にそろえるのに使う）。読む表は 7.8（`jscc_ingest_runs`・`jscc_var_scenario`）と取引カレンダー（限月の取引最終日・先物の限月の規則）。API の作りは `api/README.md`
+
+画面（#415。`docs/design.md` 5.7「今の板が取れないとき」）: 板が無い（または表示中が清算値の板）ときに `/api/chain` が失敗（ログイン切れを除く）したら読み、保存した最後の板と `snapshot_at` の新しい方を出す。市場ピルに警告のタグ「前営業日の清算値」・理由の 1 行・供給元の板の行「JSCC の清算値（MM/DD）」。bid = ask の板なので F は合成先物（パリティ）、スマイル・ATM は mid = 清算値段（板全体で気配の IV が無い = 上の `bid_iv` の行の規則）。気配の幅に関わる値（スプレッドコスト）は「—」、裁定のチェックの幅は呼値の 2 倍。今の必要証拠金の JSCC の基準日は D（板の時刻 D 15:45 の前営業日ではない）。テストは `tests/data/settlement.test.ts`・`tests/ui/settlement.test.ts`（合成の清算値の板 `fixtures/synthetic/settlement_chain.json`。`scripts/synthBoard.ts` の `buildSettlementChainJson`）、画面は `npm run ui:check -- --settlement`
 
 取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は optionchan の表だけから作っており、他の供給元では 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
 
@@ -340,7 +342,7 @@ JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元�
 決定（`docs/design.md` 13.1 の K17〜K20、2026-12-12）を受けた今の状態:
 
 - **#414（JSCC を板の供給元と切り離して読む）: 済み**。JSCC の領域は BigQuery 前提（K18）で、板が `file`・`quotes` でも `DATA_SOURCE_JSCC=bigquery` で全領域 `bigquery` と同じ応答になることをテストで固めた（`api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`、`tests/ui/jsccBoardSources.test.ts`）。JSCC の `file`（`JSCC_DIR`）のアダプタは作らない。JSCC の表を自分で用意する人向けの契約は 7.8、r・g は optionchan のまま（K19）
-- **#415（清算値段から前営業日の板）: 進める**（K20 の案 A。清算値段を bid = ask に入れ、清算値の板だけ使える板の判定を変える。板の供給元が無い・板が取れないときのフォールバックだけで、画面に「前営業日の清算値」と出す）。範囲は足りる（月次の OP の全行使価格・先物 3 商品の清算値段がそろう。満期は取引カレンダーから求める）。前営業日の 1600 版で値が固定になること（1600 版の公開（16:10 ごろ）か取り込みの後から、次の営業日の同じ時刻まで同じ板）を画面ではっきり示す
+- **#415（清算値段から前営業日の板）: 済み**（K20 の案 A。清算値段を bid = ask に入れ、清算値の板だけ使える板の判定を変える。板の供給元が無い・板が取れないときのフォールバックだけで、画面に「前営業日の清算値」と出す）。API は `GET /api/settlement_chain`（2 章の「清算値の板」・7.8）、画面は 2 章の「画面」。前営業日の 1600 版で値が固定になること（1600 版の公開（16:10 ごろ）か取り込みの後から、次の営業日の同じ時刻まで同じ板）は理由の 1 行「次の公開（営業日の 16 時過ぎ）まで値は変わらない」で示す。今の必要証拠金の JSCC の基準日は清算値段の日にそろえた
 
 ### 7.7 オーナー判断が要るもの
 

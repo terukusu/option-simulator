@@ -504,6 +504,8 @@ export function buildFixtureFiles(): Record<string, string> {
   );
   // 会話の添付の見本の要求（#369。中継の pytest と vitest が同じ要求を使う）
   out['ai_attach.json'] = buildAiAttachFixture();
+  // 合成の清算値の板（#415。dev の DEV_SETTLEMENT=1 と ui:check の --settlement が配る）
+  out['settlement_chain.json'] = serializeChainJson(buildSettlementChainJson());
   return out;
 }
 
@@ -608,4 +610,75 @@ export function quotesOnlyChainJson(json: ChainJson): ChainJson {
     }
   }
   return out;
+}
+
+/** 合成の清算値の板の清算値段の日（latest と同じ日。日中の引け 15:45 の値） */
+export const SETTLEMENT_DATE = '2026-10-13';
+
+/**
+ * 合成の清算値の板（#415。`/api/settlement_chain` と同じ形）: latest の仕様（F・SVI のスマイル・行使価格）で、清算値段の日の
+ * 15:45 の Black-76 の理論値を清算値段にした板。各側 bid = ask = price = quotation = 清算値段・quotation_date = 清算値段の日、
+ * 気配の IV・約定時刻・グリーク・数量・建玉・ATM の表示は null、日経平均は null、遅れ 0。round = 呼値に丸める（1 円未満は
+ * 1 円。fixture・ui:check の板）、false = 丸めない理論値（F・IV の回復のテスト）。値は架空
+ */
+export function buildSettlementChainJson(opts: { round?: boolean } = {}): ChainJson {
+  const round = opts.round ?? true;
+  const base = SPECS.find((s) => s.name === 'latest') as ChainSpec;
+  const snapshot = jstInstant(SETTLEMENT_DATE, 15, 45);
+  const months = base.months.map((spec) => {
+    const T = yearFraction(snapshot, sqInstant(spec.sqDate));
+    const strikes = spec.strikes
+      ? [...spec.strikes]
+      : fixtureStrikes(spec.F, spec.lowPct, spec.highPct, [
+          ...spec.callWing.twoSided,
+          ...spec.callWing.askOnly,
+        ]);
+    const svi = makeSvi(T, spec.atmVol, spec.leftVol, Math.log(0.6), spec.rho ?? -0.7);
+    const side = (type: OptionType, k: number): ChainSide => {
+      const vol = Math.sqrt(sviTotalVariance(svi, Math.log(k / spec.F)) / T);
+      const theo = black76Price(type, spec.F, k, T, vol, base.r);
+      const p = round ? Math.max(roundOptionPrice(theo), 1) : theo;
+      return {
+        bid: p,
+        ask: p,
+        bid_iv: null,
+        ask_iv: null,
+        price: p,
+        price_time: null,
+        iv: null,
+        volume: null,
+        positions: null,
+        quotation: p,
+        quotation_date: SETTLEMENT_DATE,
+        delta: null,
+        gamma: null,
+        theta: null,
+        vega: null,
+        is_atm: null,
+      };
+    };
+    return {
+      contract_month: spec.contractMonth,
+      last_trading_day: spec.lastTradingDay,
+      sq_date: spec.sqDate,
+      rows: strikes.map((k) => ({ k, call: side('call', k), put: side('put', k) })),
+    };
+  });
+  return {
+    schema_version: SCHEMA_VERSION,
+    snapshot_at: isoJst(snapshot),
+    delayed_minutes: 0,
+    reason: 'settlement',
+    source: 'jscc_settlement',
+    settlement_date: SETTLEMENT_DATE,
+    spot: { price: null, price_time: null },
+    future: {
+      price: base.future.price,
+      price_time: null,
+      contract_month: base.future.contractMonth,
+      last_trading_day: base.future.lastTradingDay,
+      sq_date: base.future.sqDate,
+    },
+    months,
+  };
 }

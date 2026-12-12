@@ -87,6 +87,7 @@ export function manualMarketChain(m: ManualMarket, holidays: Holidays): Chain {
     delayedMinutes: 0,
     reason: 'latest',
     source: 'manual',
+    settlementDate: null,
     quoteIvProvided: false,
     r: DEFAULT_RATE,
     evalTime: m.evalTime,

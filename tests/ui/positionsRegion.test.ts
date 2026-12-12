@@ -327,7 +327,7 @@ describe('AC-2 行の表示モデル', () => {
     expect(sc[2]).toBeNull(); // 先物
     expect(sc[4]).toBeNull(); // 手入力（mid なし）
     const sum = sc.reduce<number>((a, b) => a + (b ?? 0), 0);
-    expect(Math.abs(sum - v.metrics.premium.spreadCost)).toBeLessThanOrEqual(1e-9);
+    expect(Math.abs(sum - (v.metrics.premium.spreadCost ?? Number.NaN))).toBeLessThanOrEqual(1e-9);
     // 詳細の文字列は fmtAmount（符号つき）
     const d = legDetail(v.pm.rows[0] as PositionRow, null, sc[0] ?? null, v.metrics.unit);
     expect(d.items.find((i) => i.key === 'spread')?.value).toBe(

@@ -5,7 +5,7 @@
  * 「混ぜている」= 比べる 2 領域の名乗り（data/sources.ts の SourceName）がどちらも none・unknown でなく、違うこと。
  * 同じ供給元（本番の全領域 optionchan）では calendar_sq 以外は判定に入らない。
  *
- * - jscc_date: 板と JSCC を混ぜていて、当て直しの r・g の基準日が板から求めた基準日と違う（当て直しが遡った）か、
+ * - jscc_date: 板と JSCC を混ぜていて（清算値の板 = 名乗り jscc_settlement も「混ぜている」に入る）、当て直しの r・g の基準日が板から求めた基準日と違う（当て直しが遡った）か、
  *   今の JSCC がまだ無い（not_ready）・当て直しに近い日が無い（no_recent）
  * - jscc_keys: 板と JSCC を混ぜていて、今の JSCC（ok）に足の銘柄が 1 件以上無い
  * - calendar_sq: 板の限月・先物の SQ 日・取引最終日が、画面の取引カレンダーで求めた値と違う（SQ 日が covered_until 以下の
@@ -43,8 +43,12 @@ export interface SourceMismatchInput {
   board: { months: readonly BoardExpiry[]; future: BoardExpiry } | null;
   /** 画面の取引カレンダー */
   calendar: { ok: boolean; holidays: Holidays; coveredUntil: string | null };
-  /** 板から求めた JSCC の基準日（jsccBaseDate。null なら jscc_* を判定しない） */
+  /**
+   * 板から求めた JSCC の基準日（chainJsccBaseDate。今の板は前営業日、清算値の板は清算値段の日。null なら jscc_* を判定しない）
+   */
   jsccDate: string | null;
+  /** 板が清算値の板（#415。印の文の「板の前営業日」を「板の清算値段の日」に）。省略は false */
+  settlementBoard?: boolean;
   /** 要求した足の銘柄のキー（jsccRequestKeys） */
   jsccKeys: readonly string[];
   /** 今の JSCC（null = 未読） */
@@ -98,7 +102,7 @@ function jsccDateMismatch(i: SourceMismatchInput, base: string): SourceMismatch 
   return {
     kind: 'jscc_date',
     domain: 'jscc',
-    text: `JSCC の基準日が板と揃っていない（板の前営業日 ${md(base)}・JSCC ${jsccSide}）`,
+    text: `JSCC の基準日が板と揃っていない（${i.settlementBoard ? '板の清算値段の日' : '板の前営業日'} ${md(base)}・JSCC ${jsccSide}）`,
   };
 }
 

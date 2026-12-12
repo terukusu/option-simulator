@@ -4,9 +4,11 @@ import {
   type JsccInput,
   jsccFactorPeriods,
   jsccRequestKeys,
+  normalizeChain,
 } from '../../data';
 import { DEFAULT_SETTINGS, evaluatePosition, theoreticalPnl, ZERO_SCENARIO } from '../../model';
 import { AI_EVAL_CASES, caseMargin, caseState } from '../../scripts/aiEvalCases';
+import { buildSettlementChainJson } from '../../scripts/synthBoard';
 import { DEFAULT_MARGIN_PREFS } from '../../ui/prefs';
 import { type Action, initialState, reduce } from '../../ui/state';
 import { aiEnvFromState } from '../../ui/view/aiContext';
@@ -446,6 +448,27 @@ describe('strike_quote（#266）: 任意の行使価格のスマイルの IV・�
       const f = row.fair_yen as number;
       expect(f < 100 ? Math.round(f * 10) / 10 : Math.round(f)).toBe(f);
     }
+  });
+
+  it('清算値の板（bid = ask。#415）では気配の中の位置を出さない（理論価格は出す）', () => {
+    const settledEnv: AiToolEnv = { ...env, chain: normalizeChain(buildSettlementChainJson()) };
+    const m = settledEnv.chain.months[0] as typeof month;
+    const ks = m.strikes
+      .map((s) => s.k)
+      .filter((k) => k / m.F >= 0.9 && k / m.F <= 1.1)
+      .slice(0, 10);
+    const r = run(settledEnv, 'strike_quote', { ks, expiry: m.id });
+    expect(r.rows.length).toBeGreaterThan(0);
+    expect(r.rows.some((row: { fair_yen: unknown }) => typeof row.fair_yen === 'number')).toBe(
+      true,
+    );
+    for (const row of r.rows) expect(row.fair_position).toBeNull();
+    // 今の板では位置が出る行がある（分岐が清算値の板だけに効く）
+    const live = run(env, 'strike_quote', {
+      ks: [month.strikes[Math.floor(month.strikes.length / 2)]?.k as number],
+      expiry: month.id,
+    });
+    expect(live.rows[0].fair_position).not.toBeNull();
   });
 
   it('種別の指定（ITM 側も可）と限月の指定', () => {

@@ -93,6 +93,11 @@ export interface MarketContext {
   x0: number;
   options: Readonly<Record<string, OptionExpiryMarket>>;
   futures: Readonly<Record<string, FutureMarket>>;
+  /**
+   * 状態 S の JSCC の基準日を決める時刻の下限（epoch ミリ秒。#415）。清算値の板は清算値段の日 D の 17:00（D の清算値段が
+   * 効き始める時刻 = 基準日 D）。今の板は省略（評価時刻 + d のまま）
+   */
+  jsccFrom?: number;
 }
 
 export interface ModelSettings {

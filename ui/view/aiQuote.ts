@@ -13,6 +13,7 @@ import { monthFor } from './aiPropose';
 import { fin, r1, yen } from './aiRound';
 import type { AiToolEnv, ToolError, ToolResult } from './aiTools';
 import { fairPriceRound } from './fairValue';
+import { isSpreadless } from './settlement';
 
 /** 1 回で聞ける行使価格の数（中継の QUOTE_MAX_KS） */
 export const QUOTE_MAX_KS = 10;
@@ -48,6 +49,8 @@ export function strikeQuote(
     return err('out_of_range');
   }
   const r = env.chain.r;
+  // 清算値の板（bid = ask）は気配の中の位置を出さない（画面の足・板・スマイルと同じ。#415）
+  const spreadless = isSpreadless(env.chain);
   const ivs = smileFairIvs(m.smile, m.F, m.T, strikes);
   const rows = strikes.map((k, i) => {
     const type: OptionType =
@@ -59,7 +62,7 @@ export function strikeQuote(
     const ask = q && q.ask !== null && q.ask > 0 ? q.ask : null;
     const x = Math.log(k / m.F);
     const fair = fairValueOf(ivs[i] ?? null, m.F, m.T, r, k, type);
-    const pos = fair ? fairPosition(fair.price, bid, ask) : null;
+    const pos = fair && !spreadless ? fairPosition(fair.price, bid, ask) : null;
     return {
       k,
       type: type === 'put' ? 'P' : 'C',

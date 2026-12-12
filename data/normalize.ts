@@ -36,6 +36,7 @@ import {
   sqInstant,
   yearFraction,
 } from '../model';
+import { jstDate } from './calendar';
 import type { ChainJson, ChainMonthJson, ChainReason, ChainSide } from './chainTypes';
 
 /** 金利の既定（連続複利。設計 5.6） */
@@ -128,6 +129,11 @@ export interface Chain {
   delayedMinutes: number;
   reason: ChainReason;
   source: string | null;
+  /**
+   * 清算値段の日（YYYY-MM-DD。#415）。reason が settlement の板だけ（JSON の settlement_date、無ければ snapshot_at の JST の
+   * 日付）。それ以外の板は null
+   */
+  settlementDate: string | null;
   /**
    * 板が気配の IV（`bid_iv` / `ask_iv`）を持つか（どこか 1 つでも非 null）。持たない供給元の板（docs/data-sources.md）では
    * 「データ元の IV 欠損」の印を出さず、板の IV 列は気配の価格から求める（#154）
@@ -327,6 +333,8 @@ export function normalizeChain(json: ChainJson, opts: NormalizeOptions = {}): Ch
     delayedMinutes: json.delayed_minutes,
     reason: json.reason,
     source: json.source ?? null,
+    settlementDate:
+      json.reason === 'settlement' ? (json.settlement_date ?? jstDate(snapshotAt)) : null,
     quoteIvProvided,
     r,
     evalTime,

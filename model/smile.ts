@@ -394,7 +394,7 @@ export interface ArbitrageViolation {
   k: number;
   /** 違反の大きさ（円） */
   amount: number;
-  /** 許容（関係する行の bid–ask 幅の和の半分。気配が無い行は呼値） */
+  /** 許容（関係する行の bid–ask 幅の和の半分。気配が無い行は呼値、幅 0 の行は呼値の 2 倍） */
   allowance: number;
 }
 
@@ -404,7 +404,9 @@ export interface ArbitrageViolation {
  *
  * 違反とするのは、違反量が「関係する行の bid–ask 幅の和の半分」を超えるときだけ。
  * 幅はスマイルの節点と同じ OTM 側（K < F は put、それ以外は call）の気配で測り、両側気配が
- * 無い行（板に無い行使価格を含む）はその行の理論価格での呼値を使う。
+ * 無い行（板に無い行使価格を含む）はその行の理論価格での呼値を使う。幅 0 の行（bid = ask。清算値の板。#415）は
+ * その価格の呼値の 2 倍（呼値に丸めた 1 点の誤差 ±呼値/2 を、バタフライの中央の重み 2 でも覆う）。板の reason は
+ * 見ないので、今の板でまれに出る bid = ask の行（ロックした気配）も同じ（許容が広がる = 誤検出が減る側）。
  * バタフライの量は λ = (K₂ − K₁)/(K₂ − K₀) として 2 × (λC₀ + (1 − λ)C₂ − C₁) の符号を反転したもの
  * （等間隔なら C₀ − 2C₁ + C₂ の不足分）。
  */
@@ -423,7 +425,12 @@ export function checkArbitrage(
   const width = ks.map((k, i) => {
     const row = byK.get(k);
     const q = row ? (k < F ? row.put : row.call) : null;
-    if (q && hasTwoSided(q)) return q.ask - q.bid;
+    if (q && hasTwoSided(q)) {
+      if (q.ask > q.bid) return q.ask - q.bid;
+      // 幅 0（bid = ask = 清算値段。清算値の板 = #415）: 値は呼値に丸めた 1 点（真の値は ±呼値/2）。バタフライの中央は
+      // 重み 2 なので丸めの最悪 λt₀ + (1 − λ)t₂ + t₁ を許容（幅の和の半分）が覆うよう、幅を呼値の 2 倍にする（丸めで誤検出しない）
+      return 2 * optionTick(q.bid);
+    }
     return optionTick((k < F ? put[i] : call[i]) as number);
   });
   const w = (i: number) => width[i] as number;

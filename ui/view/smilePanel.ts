@@ -50,6 +50,8 @@ export function smileAct(
   pick: number | null,
   r: number,
   effOn = false,
+  /** 清算値の板（bid = ask。#415。ui/view/settlement.ts の isSpreadless）は理論価格の気配の中の位置を出さない */
+  spreadless = false,
 ): SmileAct {
   const hint = { hint: effOn ? SMILE_EFF_ACT_HINT : SMILE_ACT_HINT };
   if (pick === null) return hint;
@@ -64,7 +66,7 @@ export function smileAct(
     title,
     iv: `IV ${fmtIv(info?.smileIv)}`,
     unstable: row.unstable,
-    fair: fairView(month, row.k, row.type, r, row.bid, row.ask),
+    fair: fairView(month, row.k, row.type, r, row.bid, row.ask, spreadless),
     type: row.type,
     bid,
     ask,

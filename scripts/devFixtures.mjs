@@ -16,6 +16,10 @@
 // AI の中継（#135）の偽の応答も `/fixtures/ai/status`・`/fixtures/ai/messages`（偽の SSE。Anthropic を呼ばない）で配る。
 // 環境変数 DEV_NO_BOARD=1 のときは板（`/fixtures/<name>.json`）を 404 にする（#411。板が無いときに手入力で始める画面を
 // dev で見る。最後に取れた板のフォールバックを使わないよう、プライベートウインドウか保存を消して開く）。
+// 環境変数 DEV_SETTLEMENT=1 のときは板を 404 にし、合成の清算値の板（`/fixtures/settlement_chain.json`。
+// scripts/synthBoard.ts の buildSettlementChainJson が `npm run fixtures` で作るファイル）を配る（#415。今の板が取れないときの
+// 清算値の板のフォールバックを dev で見る。保存した最後の板が新しければそちらが出るので、プライベートウインドウか保存を消して開く）。
+// それ以外のときは清算値の板も 404（板が取れないときは保存した板・板なしの今の画面）。
 // 画像の読み取り（#318）は `/fixtures/ai/read_positions`（合成の結果 SYNTH_READ_RESULT を返す。画像は読まずに捨てる）。
 // 診断 = 考え中 → 文（事前計算の値を書き写す）、追加の質問 = tool_use（evaluate_scenario）→ ツールの結果を受けて文。
 // 「ヘッジ」を含む質問はツール propose_position（#139）→ 提案のカード。
@@ -34,6 +38,8 @@ const syntheticDir = join(
 
 /** 配る板の名前（scripts/synthBoard.ts の SPECS と同じ） */
 export const SERVED_FIXTURES = ['latest', 'night_early', 'pre_open'];
+/** 合成の清算値の板の名前（#415。DEV_SETTLEMENT=1 のときだけ配る） */
+export const SETTLEMENT_FIXTURE = 'settlement_chain';
 
 const FIXTURE_PATH = /^\/fixtures\/([a-z_]+)\.json$/;
 const ATM_IV_PATH = '/fixtures/atm_iv';
@@ -1309,7 +1315,12 @@ export function serveSyntheticFixtures() {
         }
         const name = FIXTURE_PATH.exec(path)?.[1];
         if (!name) return next();
-        if (!SERVED_FIXTURES.includes(name) || process.env.DEV_NO_BOARD === '1') {
+        const settlement = process.env.DEV_SETTLEMENT === '1';
+        const served =
+          name === SETTLEMENT_FIXTURE
+            ? settlement
+            : SERVED_FIXTURES.includes(name) && process.env.DEV_NO_BOARD !== '1' && !settlement;
+        if (!served) {
           res.statusCode = 404;
           res.end();
           return;

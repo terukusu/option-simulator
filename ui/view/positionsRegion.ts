@@ -69,6 +69,7 @@ import {
   SIDE_SHORT,
   toggledSide,
 } from './position';
+import { isSpreadless } from './settlement';
 import type { StepSpec } from './stepper';
 import type { Toast } from './toast';
 
@@ -176,10 +177,15 @@ export function scenarioLegsByRow(
 
 /**
  * 足 1 本のスプレッドコスト（円。premiumSummary([prepared]).spreadCost）。OP の足で mid があるときだけ、
- * それ以外（先物・mid なし・エラー）は null。
+ * それ以外（先物・mid なし・エラー）は null。spreadless = 板の気配に幅が無い（清算値の板。#415）なら全部 null
  */
-export function legSpreadCosts(model: PositionModel, settings: ModelSettings): (number | null)[] {
+export function legSpreadCosts(
+  model: PositionModel,
+  settings: ModelSettings,
+  spreadless = false,
+): (number | null)[] {
   return preparedByRow(model).map((p) => {
+    if (spreadless) return null;
     if (p?.leg.kind !== 'option' || p.leg.mid === null || p.leg.mid === undefined) return null;
     return premiumSummary([p], settings).spreadCost;
   });
@@ -197,7 +203,7 @@ export function legFairValue(chain: Chain | null, row: PositionRow): FairView | 
   const q = month?.rows[i];
   if (!month || !q) return null;
   const type = row.optionType === 'P' ? 'put' : 'call';
-  return fairView(month, row.strike, type, chain.r, q[type].bid, q[type].ask);
+  return fairView(month, row.strike, type, chain.r, q[type].bid, q[type].ask, isSpreadless(chain));
 }
 
 // ---------------------------------------------------------------- 詳細

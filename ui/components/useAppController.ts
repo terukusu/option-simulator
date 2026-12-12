@@ -12,7 +12,7 @@ import {
   type Chain,
   type ChainJson,
   ChainLoadError,
-  jsccBaseDate,
+  chainJsccBaseDate,
   jsccFactorPeriods,
   jsccRequestKeys,
   loadSourcesJson,
@@ -52,12 +52,18 @@ import {
   JSCC_FIXTURE_ENDPOINT,
   jsccEndpointOf,
   jsccFactorsEndpointOf,
+  type LoadedBoard,
   loadBoardFromApi,
   loadBoardFromUrl,
   loadCalendarFromApi,
   loadFromFile,
+  loadSettlementBoard,
   readsCalendar,
+  SETTLEMENT_ENDPOINT,
+  SETTLEMENT_FIXTURE,
   savedBoardLabel,
+  savedOrigin,
+  settlementUrlOf,
 } from '../load';
 import {
   BOARD_KEY,
@@ -131,6 +137,12 @@ import { readoutModel } from '../view/readout';
 import { type ReplayInput, replayInput as replayInputOf } from '../view/replay';
 import { clampDXInput, evalTimeTargets } from '../view/scenario';
 import { scenarioAtmMark } from '../view/scenarioAtm';
+import {
+  isSpreadless,
+  pickFallback,
+  readsSettlement,
+  settlementTagChangesAt,
+} from '../view/settlement';
 import type { SmileEffBase } from '../view/smileEff';
 import { openInNewTabError, tabsModel } from '../view/tabs';
 import { touchMonthsOf } from '../view/touch';
@@ -167,6 +179,8 @@ export interface OverwriteSnap {
 
 /** 作業の保存の debounce（スライダーのドラッグ中は書かない。止まってから 1 回） */
 const SAVE_DELAY_MS = 500;
+/** setTimeout の遅れの上限（2³¹ − 1 ms ≒ 24.8 日。超えると即時に発火する） */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /** 読み込んだ板（json は保存に使う。ファイル選択は保存しないので持たない） */
 interface Loaded {
@@ -208,51 +222,98 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
   // 読み込みの失敗で保存した板を使うかの判定に、その時点の板の有無を読む
   const chainRef = useRef(state.chain);
   chainRef.current = state.chain;
+  const staleRef = useRef(state.boardStale);
+  staleRef.current = state.boardStale;
 
   /**
    * 板を読む。persist = 成功したら最後に取れた板として保存し、板が 1 枚も無いまま失敗したら保存した板を使う
-   * （API と dev の合成の板。ファイル選択は過去・手元の板なので使わない。#23）
+   * （API と dev の合成の板。ファイル選択は過去・手元の板なので使わない。#23）。
+   * persist の読み込みが失敗し、板が無いか表示中が清算値の板なら、清算値の板（#415。API は /api/settlement_chain、dev の
+   * 合成の板は合成の清算値の板）を読み、保存した板と比べて出す（ui/view/settlement.ts の readsSettlement・pickFallback）
    */
   const load = useCallback(
     async (label: string, fn: () => Promise<Loaded>, persist: boolean, origin: ChainOrigin) => {
       const id = ++seq.current;
       dispatch({ type: 'loading' });
+      const save = (json: ChainJson, fetchedAt: number, name: string) => {
+        // 板を描いてから書く（20〜35 万字の setItem。容量が足りなければ板は諦める＝作業の保存を優先）
+        setTimeout(() => {
+          if (writeKey(storage, BOARD_KEY, serializeBoard(json, fetchedAt, name)) === 'quota') {
+            removeKey(storage, BOARD_KEY);
+          }
+        }, 0);
+      };
       try {
         const { chain, json } = await fn();
         if (id !== seq.current) return;
         // 取得時刻はブラウザの時計（reducer は時計を読まない）
         const fetchedAt = Date.now();
         dispatch({ type: 'loaded', chain, label, fetchedAt, origin });
-        if (persist && json) {
-          // 板を描いてから書く（20〜35 万字の setItem。容量が足りなければ板は諦める＝作業の保存を優先）
-          setTimeout(() => {
-            if (writeKey(storage, BOARD_KEY, serializeBoard(json, fetchedAt, label)) === 'quota') {
-              removeKey(storage, BOARD_KEY);
-            }
-          }, 0);
-        }
+        if (persist && json) save(json, fetchedAt, label);
       } catch (e) {
         if (id !== seq.current) return;
         const error = describeLoadError(e);
-        if (persist && chainRef.current === null) {
-          const text = readKey(storage, BOARD_KEY);
-          const saved = readSavedBoard(text);
-          if (saved) {
-            dispatch({
-              type: 'loadFailed',
-              error,
-              fallback: {
-                chain: saved.chain,
-                label: savedBoardLabel(saved.label),
-                fetchedAt: saved.fetchedAt,
-                // 保存した板の出どころは保存したときの名前から（API の板か dev の合成の板。保存の形式は変えない）
-                origin: saved.label === API_LABEL ? 'api' : 'fixture',
-              },
-            });
-            return;
+        if (!persist) {
+          dispatch({ type: 'loadFailed', error });
+          return;
+        }
+        const shown = chainRef.current;
+        const shownStale = shown !== null && staleRef.current;
+        const failure = e instanceof ChainLoadError ? e.kind : 'other';
+        const url = settlementUrlOf(import.meta.env.DEV, origin);
+        let settled: LoadedBoard | null = null;
+        if (url !== null && readsSettlement(shown, failure, shownStale)) {
+          try {
+            settled = await loadSettlementBoard(url);
+          } catch (e2) {
+            // 清算値の板も読めなければ今の扱い（保存した板 / 板を読めない）。種別だけを出す（応答の本文は含まない）
+            console.warn(
+              `清算値の板を読めない: ${e2 instanceof ChainLoadError ? e2.message : '不明なエラー'}`,
+            );
           }
-          // 壊れた・古い版の保存は消す（従来の「板を読めない」の画面）。新しい版の板は残す
-          if (text !== null && !isNewerBoard(text)) removeKey(storage, BOARD_KEY);
+          if (id !== seq.current) return;
+        }
+        const text = shown === null ? readKey(storage, BOARD_KEY) : null;
+        const saved = shown === null ? readSavedBoard(text) : null;
+        const pick = pickFallback({
+          shown,
+          shownStale,
+          settlement: settled?.chain ?? null,
+          saved: saved?.chain ?? null,
+        });
+        if (pick === 'settlement' && settled) {
+          // 今の板の失敗は種別だけを残す（なぜ清算値の板になったかを後から追えるように。応答の本文は含まない）
+          console.warn(`今の板を読めない（清算値の板を表示）: ${error.message}`);
+          const fetchedAt = Date.now();
+          // 清算値の板のデータ元の名前: API なら API、dev は合成の清算値の板の名前（dev の読み先の判定が API_LABEL を見る）
+          const name = url === SETTLEMENT_ENDPOINT ? API_LABEL : SETTLEMENT_FIXTURE;
+          dispatch({
+            type: 'loaded',
+            chain: settled.chain,
+            label: name,
+            fetchedAt,
+            origin: 'settlement',
+          });
+          save(settled.json, fetchedAt, name);
+          return;
+        }
+        if (pick === 'saved' && saved) {
+          dispatch({
+            type: 'loadFailed',
+            error,
+            fallback: {
+              chain: saved.chain,
+              label: savedBoardLabel(saved.label),
+              fetchedAt: saved.fetchedAt,
+              // 保存した板の出どころは板の reason（清算値の板）と保存したときの名前から（API の板か dev の合成の板。保存の形式は変えない）
+              origin: savedOrigin(saved.chain, saved.label),
+            },
+          });
+          return;
+        }
+        // 壊れた・古い版の保存は消す（従来の「板を読めない」の画面）。新しい版の板は残す
+        if (shown === null && text !== null && saved === null && !isNewerBoard(text)) {
+          removeKey(storage, BOARD_KEY);
         }
         dispatch({ type: 'loadFailed', error });
       }
@@ -541,6 +602,33 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
   const { chain, atmBasis } = state;
   const month = chain && state.monthId ? (monthOf(chain, state.monthId) ?? null) : null;
   const { calendar, fetchedAt, sourceLabel, boardStale } = state;
+  // 清算値の板のタグ（当日 / 前営業日。#415）の時計: 清算値の板を表示中だけ、タブに戻ったとき（visible・focus）と、
+  // 文が次に変わる時刻（settlementTagChangesAt。D 17:00 など）のタイマー 1 本で進める（ポーリングしない）
+  const [tagClock, setTagClock] = useState(() => Date.now());
+  const settlementDate = chain?.reason === 'settlement' ? chain.settlementDate : null;
+  const tagNow = Math.max(tagClock, fetchedAt ?? 0);
+  useEffect(() => {
+    if (settlementDate === null) return;
+    const tick = () => setTagClock(Date.now());
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', tick);
+    const at = settlementTagChangesAt(settlementDate, tagNow, calendar.holidays);
+    const timer =
+      at === null
+        ? undefined
+        : setTimeout(
+            () => setTagClock(Math.max(Date.now(), at)),
+            Math.min(Math.max(at - Date.now(), 0), MAX_TIMER_MS),
+          );
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', tick);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [settlementDate, calendar.holidays, tagNow]);
   const header = useMemo(
     () =>
       chain
@@ -548,9 +636,11 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
             fetchedAt,
             label: sourceLabel,
             stale: boardStale,
+            // 読み込んだ時刻より前の時計は使わない（開いてから読み込むまでの間の古い時計を避ける）
+            now: chain.reason === 'settlement' ? tagNow : null,
           })
         : null,
-    [chain, atmBasis, calendar, fetchedAt, sourceLabel, boardStale],
+    [chain, atmBasis, calendar, fetchedAt, sourceLabel, boardStale, tagNow],
   );
   // 手数料（1 枚あたり円）・先物の basis（固定 / 減衰。#25）は評価の設定（損益・指標・テール表・ヘッジに効く）
   const { feePerLot, futureBasis } = state;
@@ -586,10 +676,18 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
   );
   const pnlBaseRef = useRef(pnlBase);
   pnlBaseRef.current = pnlBase;
-  // 指標・テール表（スライダーの操作ごと。グラフの表示モデルと合わせて 1 フレームの予算に収める）
+  // 指標・テール表（スライダーの操作ごと。グラフの表示モデルと合わせて 1 フレームの予算に収める）。
+  // 清算値の板（bid = ask。#415）はスプレッドコストを「—」
+  const spreadless = isSpreadless(chain);
   const metrics = useMemo(
-    () => metricsModel({ base: pnlBase, scenario: state.scenario, unit: state.metricsUnit }),
-    [pnlBase, state.scenario, state.metricsUnit],
+    () =>
+      metricsModel({
+        base: pnlBase,
+        scenario: state.scenario,
+        unit: state.metricsUnit,
+        spreadless,
+      }),
+    [pnlBase, state.scenario, state.metricsUnit, spreadless],
   );
   // 到達確率の σ を取る板の限月（#399。板・ATM の基準が変わったときだけ）
   const touchMonths = useMemo(() => touchMonthsOf(chain, atmBasis), [chain, atmBasis]);
@@ -681,14 +779,15 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     () => ({ ...ZERO_SCENARIO, beta, ivDynamics, ivShift }),
     [beta, ivDynamics, ivShift],
   );
-  // 今の必要証拠金の JSCC の VaR パラメータ（#382）: 基準日（板の時刻の取引日の前営業日）と足の銘柄が変わったときだけ
+  // 今の必要証拠金の JSCC の VaR パラメータ（#382）: 基準日（板の時刻の取引日の前営業日。清算値の板は清算値段の日 = #415）と
+  // 足の銘柄が変わったときだけ
   // 読む（自動のポーリングはしない）。dev の合成の板・ファイルは dev だけ /fixtures/jscc_scenarios
   const jsccEndpoint = jsccEndpointOf(import.meta.env.DEV, state.sourceLabel);
   const jsccDate = useMemo(
     () =>
       chain
-        ? jsccBaseDate(
-            chain.snapshotAt,
+        ? chainJsccBaseDate(
+            chain,
             holidays,
             // dev の合成の応答だけ下限を見ない（本番のビルドでは比較ごと消える）
             import.meta.env.DEV && jsccEndpoint === JSCC_FIXTURE_ENDPOINT ? null : undefined,
@@ -1252,6 +1351,8 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     positions,
     pnlBase,
     metrics,
+    /** 清算値の板（bid = ask。#415）= 気配の幅に関わる値（スプレッドコスト・理論価格の位置）を「—」 */
+    spreadless,
     marginView,
     marginLineInput,
     holdMapInput,
