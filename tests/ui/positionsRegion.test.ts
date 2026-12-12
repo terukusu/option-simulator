@@ -7,7 +7,6 @@ import {
   initialState,
   MAX_TABS,
   parseContract,
-  parseIvPct,
   parseQty,
   reduce,
   type State,
@@ -380,7 +379,6 @@ describe('AC-2 行の表示モデル', () => {
       `Θ ${fmtAmount(scen?.display.thetaPerDay, v.metrics.unit, true)} / 日`,
       `V ${fmtAmount(scen?.display.vegaPerPt, v.metrics.unit, true)} / pt`,
     ]);
-    expect(d.ivRequired).toBe(false);
     // 先物の IV は入力欄なし
     const fd = legDetail(v.pm.rows[2] as PositionRow, null, null, v.metrics.unit);
     expect(fd.fields.find((i) => i.key === 'iv')).toMatchObject({ value: '—' });
@@ -784,11 +782,10 @@ describe('AC-5 足の追加フォームの検証', () => {
     expect(after.legs[0]?.marks).toContain('no_board');
   });
 
-  it('手入力 OP: IV 空欄 → parseIvPct(…, false) と同じ文言、K が不正 → parseStrike の文言', () => {
-    expect(optionForm(chain, holidays, { ...opt, iv: '' })).toEqual({
-      ok: false,
-      message: (parseIvPct('', false) as { message: string }).message,
-    });
+  it('手入力 OP: IV 空欄 → ok・action の input に iv が無い（建値から逆算。#411）、K が不正 → parseStrike の文言', () => {
+    const blank = ok(optionForm(chain, holidays, { ...opt, iv: '' }));
+    expect(blank.action.type).toBe('addManualLeg');
+    expect(blank.action.type === 'addManualLeg' && 'iv' in blank.action.input).toBe(false);
     expect(optionForm(chain, holidays, { ...opt, k: '-1' })).toEqual({
       ok: false,
       message: '行使価格は正の整数',

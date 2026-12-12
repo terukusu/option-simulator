@@ -40,7 +40,14 @@ export const JSCC_KEY_RE = /^(NK225E-\d{6}-[CP]-[1-9]\d{0,6}|NK225(F|MF|MCF)-\d{
 /**
  * no_recent = 当て直しの r・g が、基準日から遡って JSCC_FACTOR_MAX_BACK 営業日に使える日が無い（#387。/api/jscc_factors だけ）
  */
-export type JsccFetchReason = 'loading' | 'not_ready' | 'error' | 'no_source' | 'no_recent';
+export type JsccFetchReason =
+  | 'loading'
+  | 'not_ready'
+  | 'error'
+  | 'no_source'
+  | 'no_recent'
+  /** 板が無い = JSCC を読まない（基準日が板の時刻から決まる。F・評価時刻は手入力。#411） */
+  | 'no_board';
 
 /** 画面が持つ JSCC の状態（今の必要証拠金の入力） */
 export type JsccInput =

@@ -26,6 +26,8 @@
  * 同じ例外: position の `held`（#301 の保有の印。true のときだけ書き、true 以外は印なしで読む）。古い画面は印の無い
  * = 検討中として読む。revert した画面は `held` を書かないので、保存し直すと印が落ちる（保存一覧は 1 回の書き込みで
  * 全項目を組み立て直すので全項目の印が落ちる）。
+ * 同じ例外: ui の `manual_market`（#411 の板が無いときの市場 `{ forward, eval_time }`。板なしの市場があるときだけ書く）。
+ * 古い画面は無視する = 板なしの市場が無い今までの扱い。revert した画面は書かないので、保存し直すと落ちる。
  */
 
 import {
@@ -33,6 +35,7 @@ import {
   type ChainJson,
   DEFAULT_RATE,
   type LegMark,
+  type ManualMarket,
   normalizeChain,
   validateChainJson,
 } from '../data';
@@ -148,6 +151,8 @@ export interface SavedUiV1 {
   pnl_y: { mode: PnlYMode; manual: [number, number] | null; n: number };
   pnl_folded: boolean;
   hedge: { target: number; at: HedgeAt; contract: string | null };
+  /** 板が無いときの市場（#411。円・ISO 8601。あるときだけ書く。版据え置きの例外 = 冒頭のコメント） */
+  manual_market?: { forward: number; eval_time: string };
 }
 
 export interface SavedWorkspaceV1 {
@@ -262,6 +267,15 @@ function body(state: State): { legs: SavedLegV1[]; scenario: Scenario; ui: Saved
       },
       pnl_folded: state.pnlFolded,
       hedge: { target: hedge.target, at: hedge.at, contract: hedge.contract },
+      // 無いときはキーを書かない（今までの保存・persistKey と同じバイト。#411）
+      ...(state.manualMarket
+        ? {
+            manual_market: {
+              forward: state.manualMarket.forward,
+              eval_time: new Date(state.manualMarket.evalTime).toISOString(),
+            },
+          }
+        : {}),
     },
   };
 }
@@ -372,6 +386,8 @@ export interface UiPrefs {
   pnlY: PnlYSettings;
   pnlFolded: boolean;
   hedge: HedgeSettings;
+  /** 板が無いときの市場（#411。読めたときだけキーを持つ = 復元で今の値を消さない） */
+  manualMarket?: ManualMarket;
 }
 
 export interface Workspace {
@@ -679,6 +695,14 @@ function readHedge(v: unknown): HedgeSettings {
   };
 }
 
+/** 板が無いときの市場（#411）: F が有限 > 0・時刻が読めるときだけ（それ以外は捨てる = null） */
+function readManualMarket(v: unknown): ManualMarket | null {
+  if (!isObj(v)) return null;
+  const forward = own(v, 'forward');
+  const evalTime = readTime(own(v, 'eval_time'));
+  return isFiniteNum(forward) && forward > 0 && evalTime !== null ? { forward, evalTime } : null;
+}
+
 /** 表示の設定（項目ごとに不正なら既定）。 */
 function readUi(v: unknown): UiPrefs {
   const d = initialState;
@@ -690,6 +714,7 @@ function readUi(v: unknown): UiPrefs {
   const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
   const monthId = own(o, 'month_id');
   const fee = own(o, 'fee_per_lot');
+  const manualMarket = readManualMarket(own(o, 'manual_market'));
   return {
     atmBasis: pick('atm_basis', (x): x is AtmBasis => oneOf(x, ['A', 'B']), d.atmBasis),
     monthId: monthId === null || isContractId(monthId) ? monthId : d.monthId,
@@ -714,6 +739,7 @@ function readUi(v: unknown): UiPrefs {
     pnlY: readPnlY(own(o, 'pnl_y')),
     pnlFolded: pick('pnl_folded', isBool, d.pnlFolded),
     hedge: readHedge(own(o, 'hedge')),
+    ...(manualMarket ? { manualMarket } : {}),
   };
 }
 

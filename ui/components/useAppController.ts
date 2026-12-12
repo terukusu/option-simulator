@@ -81,7 +81,7 @@ import {
   shareOpenMode,
   withoutUiParam,
 } from '../share';
-import { reduce } from '../state';
+import { evalChainOf, reduce } from '../state';
 import { readKey, removeKey, writeKey } from '../storage';
 import { BOOK_FAIL_TEXT, bookListModel, exportDoneText, importDoneText } from '../view/bookList';
 import { headerModel } from '../view/header';
@@ -91,6 +91,7 @@ import {
   holdMapBaseScenario,
   holdMapInput as holdMapInputOf,
 } from '../view/holdMap';
+import { evalJscc } from '../view/manualMarket';
 import {
   capitalOf,
   type MarginTailRow,
@@ -529,15 +530,24 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     () => ({ ...DEFAULT_SETTINGS, feePerLot, futureBasis }),
     [feePerLot, futureBasis],
   );
+  // 評価に使う Chain（#411）: 板があれば板（同じ参照）、板が無ければ板なしの市場（F・評価時刻）の代わり。評価の memo
+  // （足・損益グラフ・指標・証拠金の格子の概算・評価時刻の候補）だけに渡し、板に依存する機能は chain のまま
+  const { manualMarket } = state;
+  const evalChain = useMemo(
+    () => evalChainOf(chain, manualMarket, calendar.holidays),
+    [chain, manualMarket, calendar.holidays],
+  );
   const positions = useMemo(
-    () => (chain ? positionModel(chain, state.legs, atmBasis, calendar, settings) : null),
-    [chain, state.legs, atmBasis, calendar, settings],
+    () => (evalChain ? positionModel(evalChain, state.legs, atmBasis, calendar, settings) : null),
+    [evalChain, state.legs, atmBasis, calendar, settings],
   );
   // 損益グラフの横軸の範囲・満期の折れ点など（足・板が変わったときだけ。ドラッグ中は作り直さない）
   const pnlBoard = useMemo(
     () =>
-      chain && positions ? pnlDomains(chain, positions.prepared, positions.ctx, settings) : null,
-    [chain, positions, settings],
+      evalChain && positions
+        ? pnlDomains(evalChain, positions.prepared, positions.ctx, settings)
+        : null,
+    [evalChain, positions, settings],
   );
   // 全域にシナリオ点 X₀ + ΔX を足す（#144。板の全域の外の点へ縮小・パンで行ける）。端は 0.05X₀ の格子なので
   // ΔX の連続の操作で base が変わる（= 線を作り直す）のは格子を跨ぐときだけ
@@ -579,8 +589,8 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     [chain, positions, pnlBase, settings, hedgeScenario, hedge, calendar],
   );
   const targets = useMemo(
-    () => (chain ? evalTimeTargets(chain, state.legs, calendar) : []),
-    [chain, state.legs, calendar],
+    () => (evalChain ? evalTimeTargets(evalChain, state.legs, calendar) : []),
+    [evalChain, state.legs, calendar],
   );
   // 保存・URL から読んだ ΔX・X₀ の変化で数値欄の範囲（−99%〜+900%）の外になった ΔX を端へ寄せる（#144。X ≤ 0 にしない）
   const x0Now = positions?.ctx.x0 ?? Number.NaN;
@@ -670,7 +680,9 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
   );
   // 板の読み直し（[最新]・自動の読み込み。取得時刻）で、期限切れの not_ready・失敗を読み直す（#382 レビュー N1）
   const jsccReload = state.fetchedAt ?? chain?.snapshotAt ?? null;
-  const jscc = useJsccScenarios(jsccDate, jsccKeys, jsccEndpoint, jsccReload);
+  const jsccFetched = useJsccScenarios(jsccDate, jsccKeys, jsccEndpoint, jsccReload);
+  // 板が無い（板なしの市場で評価）ときは JSCC を読まず格子の概算 + 理由「板が無い」（#411。jsccDate も null で要求は出ない）
+  const jscc = evalJscc(chain, evalChain, jsccFetched);
   // 当て直しの r・g（#387）: 基準日は今の JSCC と同じ。限月（足の OP・先物の限月）が変わったときだけ読む
   const jsccFactorPeriodList = useMemo(
     () =>
@@ -764,14 +776,15 @@ export function useAppController(boot: Boot = NO_BOOT, margin: MarginPrefs = DEF
     [days, skew, ivDynamics],
   );
   const holdMapInput = useMemo<HoldMapInput | null>(
-    () => holdMapInputOf(pnlBoard, holdScenario, marginParams, capital, holidays),
-    [pnlBoard, holdScenario, marginParams, capital, holidays],
+    // 板に依存する（過去の値動き。#411 の板なしの市場では出さない = 今の「入力なし」）
+    () => holdMapInputOf(chain ? pnlBoard : null, holdScenario, marginParams, capital, holidays),
+    [chain, pnlBoard, holdScenario, marginParams, capital, holidays],
   );
   // 過去の急落の再生の入力（#307）: 板の基礎・IV の動き方・パラメータ・資金・休業日だけ（シナリオの d・ΔX・Δσ・β・Δs・
   // パン・拡大で参照が変わらない）。日ごとの計算は useReplay が折りたたみを開いている間だけ。資金が未設定・足なしなら null
   const replayInput = useMemo<ReplayInput | null>(
-    () => replayInputOf(pnlBoard, ivDynamics, marginParams, capital, holidays),
-    [pnlBoard, ivDynamics, marginParams, capital, holidays],
+    () => replayInputOf(chain ? pnlBoard : null, ivDynamics, marginParams, capital, holidays),
+    [chain, pnlBoard, ivDynamics, marginParams, capital, holidays],
   );
   const marginView = useMemo<MarginView | null>(
     () =>

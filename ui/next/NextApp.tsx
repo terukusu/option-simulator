@@ -46,6 +46,7 @@ import { type IndKind, toggleInd } from '../view/indicators';
 import { ivNowValue } from '../view/ivHistory';
 import { editableTarget, palettePanelActions, pickEscape } from '../view/keys';
 import { LAND_QUERY, PC_QUERY, PHONE_QUERY } from '../view/layout';
+import { manualAssumptions } from '../view/manualMarket';
 import { allowedLossOf } from '../view/margin';
 import { marketPill } from '../view/marketPill';
 import {
@@ -871,8 +872,17 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         error: loadError,
         kept: keptNote,
         loaderNote: loaderNote(loading, sourceLabel),
+        manual: state.chain ? null : state.manualMarket,
       }),
-    [header, monthId, loading, loadError, keptNote, sourceLabel],
+    [header, monthId, loading, loadError, keptNote, sourceLabel, state.chain, state.manualMarket],
+  );
+  // 設定の前提（板が無く板なしの市場があるとき。#411）
+  const settingsManual = useMemo(
+    () =>
+      c.header === null && state.manualMarket
+        ? manualAssumptions(state.manualMarket, state.calendar)
+        : null,
+    [c.header, state.manualMarket, state.calendar],
   );
   const warn = useMemo(() => warnTagsModel(notes), [notes]);
   const cancelShare = useCallback(() => c.setPendingShare(null), [c.setPendingShare]);
@@ -1282,6 +1292,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
         metricsUnit={state.metricsUnit}
         feePerLot={state.feePerLot}
         header={c.header}
+        manual={settingsManual}
         dispatch={dispatch}
         tier={tier}
         theme={theme.pref}

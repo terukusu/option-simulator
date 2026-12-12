@@ -32,6 +32,7 @@ import {
 import { type MetricsUnitSetting, parseFee } from '../state';
 import { parseNum } from './format';
 import type { HeaderModel } from './header';
+import { SETTINGS_MANUAL_TEXT } from './manualMarket';
 import type { Tier } from './shell';
 
 export interface SegRow<T extends string> {
@@ -43,6 +44,10 @@ export interface SettingsInput {
   atmBasis: AtmBasis;
   metricsUnit: MetricsUnitSetting;
   header: HeaderModel | null;
+  /**
+   * 板が無いときの市場の前提（#411。ui/view/manualMarket.ts の manualAssumptions）。板があれば使わない
+   */
+  manual?: { assumptions: string[]; calendarWarning: string | null } | null;
 }
 
 export interface SettingsView {
@@ -50,7 +55,7 @@ export interface SettingsView {
   unit: SegRow<MetricsUnitSetting>;
   /** 前提（headerModel.assumptions と同じ順・同じ文。warn = カレンダー期限切れの文） */
   assumptions: { text: string; warn: boolean }[];
-  /** 板が無いときの前提の行の文（板があれば null） */
+  /** 板が無いときの前提の行の文（板があれば null。板なしの市場があれば前提の一覧と並べて出す） */
   noBoard: string | null;
 }
 
@@ -67,16 +72,18 @@ const UNIT_OPTIONS: SegRow<MetricsUnitSetting>['options'] = [
 ];
 
 export function settingsModel(i: SettingsInput): SettingsView {
+  // 板が無く板なしの市場があれば、その前提（F・金利・評価時刻・カレンダー。#411）
+  const src = i.header ?? i.manual ?? null;
   return {
     basis: { value: i.atmBasis, options: BASIS_OPTIONS },
     unit: { value: i.metricsUnit, options: UNIT_OPTIONS },
-    assumptions: i.header
-      ? i.header.assumptions.map((text) => ({
+    assumptions: src
+      ? src.assumptions.map((text) => ({
           text,
-          warn: i.header?.calendarWarning !== null && text === i.header?.calendarWarning,
+          warn: src.calendarWarning !== null && text === src.calendarWarning,
         }))
       : [],
-    noBoard: i.header ? null : SETTINGS_NO_BOARD_TEXT,
+    noBoard: i.header ? null : i.manual ? SETTINGS_MANUAL_TEXT : SETTINGS_NO_BOARD_TEXT,
   };
 }
 

@@ -1097,3 +1097,88 @@ describe('保有の印（#301）', () => {
     expect(bootState(readWorkspace(JSON.stringify(v1))).tabs.some((t) => 'held' in t)).toBe(false);
   });
 });
+
+describe('板が無いときの市場（#411 ui.manual_market）', () => {
+  // 架空の値（F 38,000・評価時刻 2026-12-14 10:30 JST）
+  const MARKET = { forward: 38_000, evalTime: Date.parse('2026-12-14T10:30:00+09:00') };
+  const PUT = {
+    product: 'op_large' as const,
+    expiry: '2027-03',
+    type: 'put' as const,
+    k: 36_000,
+    side: 'sell' as const,
+    qty: 1,
+    entry: 150,
+  };
+  const noBoard = () =>
+    run(
+      initialState,
+      { type: 'setManualMarket', market: MARKET },
+      { type: 'addManualLeg', input: PUT },
+    );
+
+  it('manual_market の無い今までの保存（tests/ui/saved の既存の fixture）を読める・書き直すと manual_market を足さない', () => {
+    for (const text of [JSON.stringify(v1), JSON.stringify(v2)]) {
+      const s = bootState(readWorkspace(text));
+      expect(s.manualMarket).toBeNull();
+      expect(s.legs.length).toBeGreaterThan(0);
+      const back = serializeWorkspace(s, NOW);
+      expect(back).not.toContain('manual_market');
+      expect(JSON.stringify(toSaved(s, NOW))).not.toContain('manual_market');
+      expect(persistKey(s)).not.toContain('manual_market');
+    }
+    const doc = ok(readPositionDoc(JSON.stringify(v1))).saved;
+    expect('manualMarket' in doc.ui).toBe(false);
+    expect(JSON.stringify(savedFromWorkspace(doc, NOW))).not.toContain('manual_market');
+  });
+
+  it('manual_market つきの保存・URL を往復できる（F・評価時刻・IV 空欄の足）', () => {
+    const s = noBoard();
+    const ws = JSON.parse(serializeWorkspace(s, NOW));
+    expect(ws.ui.manual_market).toEqual({
+      forward: 38_000,
+      eval_time: new Date(MARKET.evalTime).toISOString(),
+    });
+    expect(ws.schema_version).toBe(WORKSPACE_SCHEMA_VERSION);
+    expect('iv' in ws.tabs[0].position.legs[0].leg).toBe(false);
+    const back = bootState(readWorkspace(JSON.stringify(ws)));
+    expect(back.manualMarket).toEqual(MARKET);
+    expect(back.legs.map((l) => l.leg)).toEqual(s.legs.map((l) => l.leg));
+    expect(back.legs[0]?.leg.kind === 'option' && 'iv' in back.legs[0].leg).toBe(false);
+    // 1 ポジションの文書（保存一覧・URL の単位）も同じ
+    const doc = toSaved(s, NOW);
+    expect(doc.schema_version).toBe(POSITION_DOC_VERSION);
+    const read = ok(readPositionDoc(JSON.stringify(doc))).saved;
+    expect(read.ui.manualMarket).toEqual(MARKET);
+    expect(savedFromWorkspace(read, NOW).ui.manual_market).toEqual(doc.ui.manual_market);
+    // F・評価時刻の変更で persistKey が変わる（自動保存が書く）
+    const s2 = reduce(s, { type: 'setManualMarket', market: { ...MARKET, forward: 38_500 } });
+    expect(persistKey(s2)).not.toBe(persistKey(s));
+  });
+
+  it('不正な manual_market（F ≤ 0・数でない・時刻が読めない）は捨てて残りを読む', () => {
+    const good = JSON.parse(serializeWorkspace(noBoard(), NOW));
+    for (const bad of [
+      { forward: 0, eval_time: '2026-12-14T01:30:00.000Z' },
+      { forward: -1, eval_time: '2026-12-14T01:30:00.000Z' },
+      { forward: '38000', eval_time: '2026-12-14T01:30:00.000Z' },
+      { forward: null, eval_time: '2026-12-14T01:30:00.000Z' },
+      { forward: 38_000, eval_time: 'きのう' },
+      { forward: 38_000, eval_time: 1_765_675_800_000 },
+      { forward: 38_000 },
+      'x',
+      [38_000, '2026-12-14T01:30:00.000Z'],
+      null,
+    ]) {
+      const ws = structuredClone(good);
+      ws.ui.manual_market = bad;
+      const r = okWs(readWorkspace(JSON.stringify(ws)));
+      expect('manualMarket' in r.saved.ui, JSON.stringify(bad)).toBe(false);
+      expect(r.dropped).toBe(false);
+      const s = bootState({ kind: 'ok', saved: r.saved, dropped: false, droppedTabs: 0 });
+      expect(s.manualMarket).toBeNull();
+      expect(s.legs).toHaveLength(1);
+      expect(s.feePerLot).toBe(good.ui.fee_per_lot);
+    }
+  });
+});

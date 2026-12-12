@@ -290,6 +290,7 @@ npm run ui:check                  # 画面: 360 / 390 / 900 / 1440 × ダーク 
 npm run ui:check -- --parts --max-wraps 0   # 部品の見本で折り返し 0 件
 npm run ui:check -- --flows       # 保存・共有・テーマ・キーボードの手順を pass / fail で出す
 npm run ui:check -- --quotes-only # 気配だけの板（気配の IV・グリーク・ATM の表示・約定・日経平均が無い板）で開いて測る
+npm run ui:check -- --no-board    # 板を返さない dev の応答で開き、手入力（F・評価時刻と足 1 本）で始める手順を測る
 npm run ui:check -- --icons       # ボタンのアイコンの項目（大きさ・はみ出し・開閉の印）だけを測る
 npm run ui:check -- --dom <file>  # 要素の tag.class の並びを書き出す（DOM の変化の比較用）
 npm run ui:check -- --shots <dir> # スクリーンショット（合成の板だけ。リポジトリに入れない）。--url <base> で起動中の dev サーバーを使う

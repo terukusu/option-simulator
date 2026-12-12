@@ -7,8 +7,10 @@
  * - 全文（ポップオーバー）: 旧 Header の全部 + 前提の ⓘ の文 + 表示中（loaderNote）+ 失敗の詳細
  */
 
+import type { ManualMarket } from '../../data';
 import type { LoadErrorView } from '../state';
 import type { HeaderModel, HeaderMonthView, ReferenceView } from './header';
+import { MANUAL_PILL_CLOCK, MANUAL_PILL_TIME, manualPillValues } from './manualMarket';
 import { boardNoticeText } from './notices';
 
 export type PillState = 'loading' | 'failed' | 'ready' | 'none';
@@ -55,6 +57,8 @@ export interface PillLoad {
   kept: string | null;
   /** 表示中のデータ元（loaderNote。空なら出さない） */
   loaderNote: string;
+  /** 板が無いときの市場（#411。板が無いときだけ時刻の場所・値に出す。板があれば渡しても使わない） */
+  manual?: ManualMarket | null;
 }
 
 /** 全文の 1 行（見出し・値・小さな注記・タグ） */
@@ -286,21 +290,32 @@ export function marketPill(
   const month = header ? currentMonth(header, monthId) : undefined;
   const tags = pillTags(header, month, load);
   const shortTag = tags.find((t) => t.warn) ?? null;
+  // 板が無く板なしの市場があるとき（#411）: 時刻の場所は「板なし・F 手入力」（スマホの短い文は「F 手入力」）、値は F・評価時刻。
+  // 板を読めなかったとき（error）も同じ文にそろえる（幅で文を変えない。失敗の詳細は状態 failed と全文に残る）。読み込み中はその文
+  const manual = header ? null : (load.manual ?? null);
   const time = header
     ? `板 ${pillDate(header.snapshot)}`
     : load.loading
       ? '読み込み中…'
-      : load.error
-        ? '板を読めない'
-        : '板なし';
-  const clock = header ? pillClock(header.snapshot) : time;
+      : manual
+        ? MANUAL_PILL_TIME
+        : load.error
+          ? '板を読めない'
+          : '板なし';
+  const clock = header
+    ? pillClock(header.snapshot)
+    : manual && !load.loading
+      ? MANUAL_PILL_CLOCK
+      : time;
   const values = header
     ? {
         f: month && !month.noForward ? `F ${month.forward.split(' ±')[0]}` : null,
         atm: month && !month.noAtm ? `ATM ${month.atm}` : null,
         future: `先物 ${header.future.price}`,
       }
-    : null;
+    : manual
+      ? manualPillValues(manual)
+      : null;
   const summary = [
     time,
     ...tags.map((t) => t.label),
