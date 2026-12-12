@@ -1,14 +1,34 @@
-"""供給元の口（sources.py。#154）: DATA_SOURCE の値 → 実装の表が 1 か所にあり、どの供給元も同じ口を持つ。"""
+"""供給元の口（sources.py。#154）: DATA_SOURCE の値 → 実装の表が 1 か所にあり、どの供給元も同じ口を持つ。
+領域ごとの供給元（#412）: どの組み合わせでも 8 本が応答し、一括の値と同じ応答を返し、runner は 1 つ。"""
 
 import inspect
+import itertools
+import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from support import Clock, FakeRunner, World, jst
+from conftest import REPO_ROOT
+from support import (
+    Clock,
+    FakeRunner,
+    World,
+    cm_daily_row,
+    cm_rows,
+    fut_row,
+    jscc_factor_world,
+    jscc_world,
+    jst,
+    load_fixture,
+    opt_row,
+    synth_board,
+)
+from test_quotes import quotes_from_board
 
 from simulator_api import settings as st
 from simulator_api import sources
-from simulator_api.service import ChainService, FileChainService, QuotesFileService
+from simulator_api.app import create_app
+from simulator_api.service import CalendarFileService, ChainService, FileChainService, NoSource, QuotesFileService
 
 METHODS = ("chain", "calendar", "atm_iv", "atm_daily", "future_bars", "option_bars")
 
@@ -54,3 +74,210 @@ def test_quotes_settings_from_env():
         st.from_env({"DATA_SOURCE": "quotes", "CALENDAR_FILE": "/x/cal.json"})
     # quotes は GCP のプロジェクトを要らない
     assert st.from_env({"DATA_SOURCE": "quotes", "QUOTES_FILE": "a", "CALENDAR_FILE": "b"}).project == ""
+
+
+# ---- 領域ごとの供給元（#412・ADR-0015） ----
+
+ALL_METHODS = (*METHODS, "jscc_scenarios", "jscc_factors")
+NOW = jst(2026, 11, 20, 10, 0)  # 架空の金曜の日中（JSCC の基準日の範囲の中）
+JSCC_DAY = date(2026, 11, 20)
+# 8 エンドポイント（JSCC は基準日 = JSCC_DAY。銘柄・限月は合成の 4 表にあるもの）
+REQUESTS = (
+    ("chain", "/api/chain"),
+    ("calendar", "/api/calendar"),
+    ("iv", "/api/atm_iv?tf=1h"),
+    ("daily", "/api/atm_daily"),
+    ("bars", "/api/future_bars?tf=1h"),
+    ("bars", "/api/option_bars?ltd=2026-12-10&k=30000&type=put&tf=1h"),
+    ("jscc", "/api/jscc_scenarios?date=2026-11-20&i=NK225E-202612-P-30000"),
+    ("jscc", "/api/jscc_factors?date=2026-11-20&p=202612"),
+)
+
+
+def world() -> World:
+    """偽の BigQuery の中身: NOW の 1 分前の使える板と、IV 推移・日次の値・足・JSCC の合成の行（架空の値）"""
+    w = World()
+    at = NOW - timedelta(minutes=1)
+    w.add(at, synth_board(at, ltd=date(2026, 12, 10), ltd2=date(2027, 1, 7)), 30000.0)
+    w.cm = cm_rows(NOW - timedelta(hours=6), NOW)
+    w.cm_daily = [cm_daily_row(jst(2026, 11, d, 14, 0), l1=date(2026, 12, 10), l2=date(2027, 1, 7))
+                  for d in (17, 18, 19)]
+    w.fut = [fut_row(NOW - timedelta(minutes=m), 30000.0 + m) for m in range(1, 120, 5)]
+    w.opt = [opt_row(NOW - timedelta(hours=h), ltd=date(2026, 12, 10)) for h in range(1, 6)]
+    jscc_world(w, JSCC_DAY)
+    jscc_factor_world(w, JSCC_DAY)
+    return w
+
+
+@pytest.fixture(scope="module")
+def files(tmp_path_factory):
+    """一時ファイル: CHAIN_FILE = 合成の板、QUOTES_FILE = 合成の板から作った気配の一覧、CALENDAR_FILE = 同梱の版"""
+    d = tmp_path_factory.mktemp("sources")
+    fx = load_fixture("latest")
+    (d / "chain.json").write_text(json.dumps(fx), encoding="utf-8")
+    (d / "quotes.json").write_text(json.dumps(quotes_from_board(fx)), encoding="utf-8")
+    (d / "calendar.json").write_bytes((REPO_ROOT / "data" / "calendar" / "calendar.json").read_bytes())
+    return {"chain_file": d / "chain.json", "quotes_file": d / "quotes.json", "calendar_file": d / "calendar.json"}
+
+
+def settings(files, data_source="bigquery", overrides=()) -> st.Settings:
+    return st.Settings(data_source=data_source, project="example-project", domain_overrides=tuple(overrides),
+                       **files)
+
+
+def app_for(cfg: st.Settings, w: World | None = None):
+    clock = Clock(NOW)
+    runner = FakeRunner(w or world())
+    app = create_app(runner=runner, clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings())
+    return app.test_client(), runner
+
+
+def test_domain_tables_match_settings():
+    assert set(sources.PARTS) == set(st.DOMAINS)
+    for d in st.DOMAINS:
+        assert set(sources.PARTS[d]) == set(st.DOMAIN_KINDS[d]), d
+    assert list(sources.DOMAIN_METHODS) == list(st.DOMAINS)
+    owned = [m for ms in sources.DOMAIN_METHODS.values() for m in ms]
+    protocol = [n for n, v in vars(sources.DataSource).items() if callable(v) and not n.startswith("_")]
+    assert sorted(owned) == sorted(set(owned)) == sorted(protocol) == sorted(ALL_METHODS)
+
+
+@pytest.mark.parametrize("cls", [NoSource, sources.Composite])
+def test_new_implementations_have_the_interface(cls):
+    for name in ALL_METHODS:
+        assert callable(getattr(cls, name, None)), f"{cls.__name__}.{name}"
+        want = list(inspect.signature(getattr(sources.DataSource, name)).parameters)
+        got = list(inspect.signature(getattr(cls, name)).parameters)
+        assert len(got) == len(want), f"{cls.__name__}.{name} の引数"
+
+
+def test_calendar_file_part_has_calendar():
+    want = list(inspect.signature(sources.DataSource.calendar).parameters)
+    assert len(inspect.signature(CalendarFileService.calendar).parameters) == len(want)
+
+
+COMBOS = list(itertools.product(*(st.DOMAIN_KINDS[d] for d in st.DOMAINS)))
+
+
+def test_combinations_count():
+    assert len(COMBOS) == 4 * 3 * 2 ** 4 == 192
+
+
+@pytest.mark.parametrize("combo", COMBOS, ids=["-".join(c) for c in COMBOS])
+def test_every_combination_answers(files, combo):
+    """どの組み合わせでも 8 本が例外なく応答し、none の領域は 503 か no_source、他は 200"""
+    overrides = tuple(zip(st.DOMAINS, combo, strict=True))
+    client, _ = app_for(settings(files, overrides=overrides))
+    kinds = dict(overrides)
+    for domain, url in REQUESTS:
+        res = client.get(url)
+        if domain == "jscc":
+            assert res.status_code == 200, url
+            obj = res.get_json()
+            if kinds[domain] == "none":
+                assert obj["status"] == "unavailable" and obj["reason"] == "no_source", url
+            else:
+                assert obj["status"] == "ok", url  # 合成の 4 表・当て直しの行がある
+        elif kinds[domain] == "none":
+            assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}, url
+        else:
+            assert res.status_code == 200, (url, kinds[domain])
+
+
+def snapshot(client) -> list[tuple]:
+    out = []
+    for _, url in REQUESTS:
+        for enc in ({}, {"Accept-Encoding": "gzip"}):
+            res = client.get(url, headers=enc)
+            out.append((url, bool(enc), res.status_code, res.get_data(), res.headers.get("ETag"),
+                        res.headers.get("Cache-Control"), res.headers.get("Content-Encoding")))
+    return out
+
+
+@pytest.mark.parametrize("source", st.DATA_SOURCES)
+def test_explicit_domains_match_data_source(files, source):
+    """DATA_SOURCE だけ（今の BUILDERS の経路）と、同じ値を 6 領域で明示（Composite の経路）で応答が一致"""
+    legacy_client, _ = app_for(settings(files, source))
+    explicit = tuple(st.LEGACY_DOMAINS[source].items())
+    explicit_cfg = settings(files, source, explicit)
+    assert isinstance(sources.build(explicit_cfg, FakeRunner(World()), Clock(NOW), Clock(NOW).monotonic),
+                      sources.Composite)
+    explicit_client, _ = app_for(explicit_cfg)
+    got, want = snapshot(explicit_client), snapshot(legacy_client)
+    assert [r[2] for r in want].count(200) >= 4  # 比べる中身がある（全部 503 で一致、ではない）
+    assert got == want
+
+
+def test_bigquery_domains_share_one_runner(monkeypatch):
+    made = []
+
+    class CountingRunner:
+        def __init__(self, cfg):
+            made.append(self)
+
+        def start_warm(self):
+            pass
+
+        def __call__(self, name, params):
+            raise AssertionError("build ではクエリしない")
+
+    monkeypatch.setattr(sources.bq, "BigQueryRunner", CountingRunner)
+    overrides = tuple((d, "bigquery" if d in ("chain", "iv", "jscc") else "none") for d in st.DOMAINS)
+    clock = Clock(NOW)
+    service = sources.build(st.Settings(project="example-project", domain_overrides=overrides), None, clock,
+                            clock.monotonic)
+    assert len(made) == 1
+    assert isinstance(service.parts["chain"], ChainService)
+    assert service.parts["iv"] is service.parts["chain"] is service.parts["jscc"]
+    assert isinstance(service.parts["calendar"], NoSource)
+
+
+def test_bigquery_domains_share_queries_through_app(monkeypatch):
+    """bigquery の領域が複数（chain・calendar・iv・jscc）でも、app 経由のクエリは 1 つの runner に集まり、
+    共有の ChainService のキャッシュ（取引カレンダー）も 1 回だけ読む"""
+    made = []
+
+    class CountingRunner(FakeRunner):
+        def __init__(self, cfg):
+            super().__init__(world())
+            made.append(self)
+
+        def start_warm(self):
+            pass
+
+    monkeypatch.setattr(sources.bq, "BigQueryRunner", CountingRunner)
+    on = ("chain", "calendar", "iv", "jscc")
+    overrides = tuple((d, "bigquery" if d in on else "none") for d in st.DOMAINS)
+    clock = Clock(NOW)
+    app = create_app(clock=clock, monotonic=clock.monotonic, ai_cfg=st.AiSettings(),
+                     cfg=st.Settings(project="example-project", domain_overrides=overrides))
+    assert len(made) == 1
+    client = app.test_client()
+    for domain, url in REQUESTS:
+        res = client.get(url)
+        assert res.status_code == (503 if domain in ("daily", "bars") else 200), url
+    runner = made[0]
+    names = set(runner.names())
+    assert {"latest_runs", "trading_calendar", "atm_cm_iv"} <= names
+    assert any(n.startswith("jscc_") for n in names)
+    assert not names & {"atm_cm_daily", "future_bars", "option_bars"}  # none の領域はクエリしない
+    assert runner.count("trading_calendar") == 1  # 板と /api/calendar が同じ ChainService のキャッシュを使う
+    assert len(made) == 1
+
+
+def test_no_bigquery_domain_makes_no_runner(monkeypatch):
+    made = []
+    monkeypatch.setattr(sources.bq, "BigQueryRunner", lambda cfg: made.append(cfg))
+    overrides = tuple((d, "none") for d in st.DOMAINS)
+    clock = Clock(NOW)
+    sources.build(st.Settings(domain_overrides=overrides), None, clock, clock.monotonic)
+    assert made == []
+
+
+def test_calendar_file_domain_matches_quotes_calendar(files):
+    """calendar=file の部品と DATA_SOURCE=quotes の /api/calendar は同じ実装（応答のバイト列・ETag が同じ）"""
+    a, _ = app_for(settings(files, overrides=(("calendar", "file"),)))
+    b, _ = app_for(settings(files, "quotes"))
+    ra, rb = a.get("/api/calendar"), b.get("/api/calendar")
+    assert ra.status_code == rb.status_code == 200
+    assert ra.get_data() == rb.get_data() and ra.headers["ETag"] == rb.headers["ETag"]

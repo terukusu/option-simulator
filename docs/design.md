@@ -182,7 +182,7 @@ URL 共有（#72、2026-10-16）: M8 のうち **URL（圧縮 JSON）** を入�
 
 コード（`apps/ingest` のパーサー・`snapshot.py`・`calendar.py`）、スキーマ（`schema/tokyo/*.json`）、BigQuery の直近データ（2026-10-13、読み取りのみ。件数・割合だけ）から確認した。根拠の表は付録 A。
 
-この章は既定の供給元 optionchan の実態。供給元は差し替えられる（API の `DATA_SOURCE`。7.4「API の供給元」）。他の候補（証券会社の API・J-Quants）の比較、供給元に依らない板の契約（必須 / 欠けうる）、中立の気配の一覧は `docs/data-sources.md`、決定の経緯は `docs/adr-0003-data-source-abstraction.md`（#154）。
+この章は既定の供給元 optionchan の実態。供給元は差し替えられ、領域（板・取引カレンダー・IV 推移・日次の値・足・JSCC）ごとに別の供給元を選べる（API の `DATA_SOURCE` と `DATA_SOURCE_<領域>`。7.4「API の供給元」・[ADR-0015](adr-0015-data-source-per-domain.md)。#412）。他の候補（証券会社の API・J-Quants）の比較、供給元に依らない板の契約（必須 / 欠けうる）、中立の気配の一覧は `docs/data-sources.md`、決定の経緯は `docs/adr-0003-data-source-abstraction.md`（#154）。
 
 ### 4.1 契約（依存するインターフェース）
 
@@ -959,6 +959,7 @@ ATM の β（全期間・2 営業日）は下げ 1.09・上げ 0.57・全体 0.8
 | `POST /api/ai/messages` | AI の中継（#134。14 章・13.4「AI の中継」）。本文は JSON（`Content-Type: application/json` だけ、4,083,164 B（約 3.9 MiB。#369 で添付の分を足した。それまでは 512 KiB）まで）`{schema_version: 1, kind: "chat" | "diagnose" | "ask", context, messages, topic?}`（`diagnose` は [このポジションを診断]。#135。`ask` は数字・パネルの [AI に聞く] で、`topic` = 場所の ID（決まった 15 個の列挙。`ask` のときだけ必須、ほかの kind に付けたら 400）をログに出すだけで Anthropic には送らない。#136）。`context`（スナップショットの時刻・限月ごとの F・残存日数・ATM・スマイルの要約・板の行（`k`・`type`・`bid`・`ask`・simulator の `iv`）・ポジションの足・シナリオ・資金規模・自分の前提（#156。自由記述 1,000 字まで）・事前計算したツールの結果）と `messages`（会話。ブラウザが持ち毎回全部送る。2 件目以降の user の発言には文脈の更新 `{"type": "context_update", "context": …}` を 1 つ足せる。中継が `<context_update>…</context_update>` の text block にして同じ位置に置く。#135。利用者の発言には添付 = 画像 `{"type": "image", "source": {"type": "base64", "media_type": "image/png" \| "image/jpeg", "data"}}`（長辺 2,000 px・生 500,000 B まで。検査は読み取りと共用）とテキストのファイル `{"type": "attachment_text", "name", "media_type", "text"}`（CSV・TSV・JSON・XML・TXT の 6 種・名前 120 字・本文 20,000 字まで・制御文字なし）を置ける。1 件に 3 つ・会話全体で画像 5 枚・テキストの合計 40,000 字まで。中継はテキストの添付を `<attachment>…</attachment>` の text block にして同じ位置に置く。#369・[ADR-0010](adr-0010-ai-chat-attachments.md)）を **許可リスト**（`api/src/simulator_api/ai/allowlist.py`）で検査し、サーバーが固定する `model`・`max_tokens`・`system`・`tools`・`thinking`・`output_config`・`cache_control` を付け、検査済みの値から組み立て直した本文だけを Anthropic の Messages API に送る（Claude Agent SDK = 同梱の CLI 経由。#186・#221）。応答は SSE（`text/event-stream`、`no-store`、圧縮なし）で `accepted`（Anthropic を呼ぶ前）→（`progress` \| `thinking` \| `text` \| `tool_use`）* → `done`（`stop_reason`・assistant の `content`・残り）\| `error`（`code`）。ストリームの前の失敗は JSON `{"error": code}`: 400 `bad_request`（許可リストの外）・403 `forbidden`（同じオリジンでない）・413 `too_large`・415 `unsupported_media_type`・429 `budget_exceeded`（+ `remaining_usd`）/ `busy` / `rate_limited`・503 `ai_disabled` / `unavailable`。いずれも Anthropic を呼ばない。入力値は応答・ログに出さない |
 | `GET /api/ai/status` | AI が使えるか（#134）: `{schema_version: 1, enabled, model, credential, counted, limit_usd, remaining_usd, resets_at}`（`resets_at` は翌日 0:00 JST。`oauth_token` は `counted: false` で上限・残りは null。無効なら `enabled: false` で他は null。計上が読めなければ `remaining_usd: null`）。`no-store`。画面（#135）が押す前に残りを出す |
 | `POST /api/ai/read_positions` | 建玉の一覧の画像の読み取り（#318。14 章「画像から建玉を読み取る」・13.4「AI の中継」・[ADR-0009](adr-0009-ai-image-read-positions.md)）。本文は JSON（`Content-Type: application/json` だけ、768 KiB まで）`{schema_version: 1, image: {media_type: "image/png" \| "image/jpeg", data: <base64>}}` だけ（知らないキーは 400）。画像は生のバイト数 500,000 B まで・マジックバイトが `media_type` と一致・長辺 2,000 px まで（違えば 400 `bad_request`。値を反射しない）。送るのは読み取りの指示（system）・画像・決まった短い文・読み取り専用のツール `report_positions` 1 本だけ（板・ポジション・前提は送らない）。応答は JSON の 1 往復（SSE にしない）`{schema_version: 1, kind: "positions" \| "executions" \| "not_positions", rows: [{product, expiry_year, expiry_month, type, strike, side, qty, price, opened_on, trade, opened_time}], remaining_usd}`（行は 20 まで。全欄そろう・読めない欄は null。自由な文字列を持たない。`executions` = 約定明細で 1 行 = 1 約定・`trade` は `"open"` / `"close"`・`opened_time` は `HH:MM`（#403）。`positions` の `trade` は null）。AI の text・thinking は返さない。失敗は `/api/ai/messages` の事前の失敗と同じ JSON に、502 `bad_result`（ツールの入力が形の外）/ `no_result`（ツールを呼ばなかった）/ `upstream_*`、504 `timeout` を足す。守り（同じオリジン・同時の本数・1 分の回数・1 日の上限）は会話と共用 |
+| `GET /api/sources` | 領域ごとの供給元の名乗り（#412・[ADR-0015](adr-0015-data-source-per-domain.md)）: `{schema_version: 1, domains: {chain, calendar, iv, daily, bars, jscc: {kind, since}}}`（キーの順は `settings.DOMAINS`）。`kind` = その領域の値（`bigquery` / `file` / `quotes` / `none`）、`since` = 取れる期間の始まり（`YYYY-MM-DD`。`bigquery` のときだけ、要求できる範囲の下限の定数 = iv・daily・bars は `2010-01-01`、jscc は `2026-11-16`。データの実際の始まりではない。他は null）。設定だけから起動時に 1 回作る固定の本文（BigQuery・ファイルに触れない。パス・プロジェクトは返さない）。パラメータは読まない。`Cache-Control: no-cache`、ETag なし、gzip。いつの値か（as-of）は各エンドポイントの今の項目から取る（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`。既存の応答に項目を足さない） |
 | `GET /healthz` | 設定の読み込みだけ（BigQuery・Anthropic・Firestore に触れない） |
 
 JSON（版 1。縦切り 1b で確定。型は `data/chainTypes.ts`、検証は `data/chainJson.ts`）:
@@ -1048,13 +1049,32 @@ F の推定・補間・ATM の判定はブラウザ（`model/`）。`sq_date`・
 | `bigquery` | **本番の既定**（#34）/ 実データでの確認 | Cloud Run は SA、ローカルは ADC（`gcloud auth application-default login`） |
 | 手入力 | 板が無くても検討できる | ブラウザ内 |
 
-**API の供給元（#154・ADR-0003）**: 上の表はブラウザ側のアダプタ。API（`/api/chain`・`/api/calendar`・`/api/atm_iv`・`/api/atm_daily`・`/api/future_bars`・`/api/option_bars`・`/api/jscc_scenarios`）の中身を返す供給元は `api/src/simulator_api/sources.py` の `DataSource`（Protocol）で、環境変数 `DATA_SOURCE` の値 → 実装の表（`BUILDERS`）は 1 か所:
+**API の供給元（#154・ADR-0003、領域ごとは #412・ADR-0015）**: 上の表はブラウザ側のアダプタ。API（`/api/chain`・`/api/calendar`・`/api/atm_iv`・`/api/atm_daily`・`/api/future_bars`・`/api/option_bars`・`/api/jscc_scenarios`・`/api/jscc_factors`）の中身を返す供給元は `api/src/simulator_api/sources.py` の `DataSource`（Protocol）で、環境変数 `DATA_SOURCE` の値 → 実装の表（`BUILDERS`）は 1 か所:
 
 | `DATA_SOURCE` | 実装 | 内容 |
 |---|---|---|
 | `bigquery`（既定） | `service.ChainService` | optionchan の BigQuery（7.2・7.3。#154 で読み方・キャッシュ・single-flight・`MAX_BYTES_BILLED` は変えていない） |
 | `file` | `service.FileChainService` | `CHAIN_FILE` の板の JSON をそのまま。カレンダー・IV 推移・日次の値は 503。JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`）は 200 の `unavailable` / `no_source`（画面は概算 + 理由。#382・#387） |
 | `quotes` | `service.QuotesFileService`（`quotes.py`） | `QUOTES_FILE` の **中立の気配の一覧**（利用者が自分の API から書き出す）と `CALENDAR_FILE`（`/api/calendar` と同じデータ形式）から板を組み立てる。限月の日付はカレンダーの規則、reason は `snapshot_at` の時刻（7.2 の窓）、使える板の判定は `usable.board_ok`。`/api/calendar` は `CALENDAR_FILE` を `source: "file"` で、IV 推移・日次の値は 503。JSCC は `file` と同じく `no_source`（#382） |
+
+**領域ごとの供給元（#412・[ADR-0015](adr-0015-data-source-per-domain.md)）**: 8 関数を 6 つの領域（同じ時点・同じ定義で揃っていないと計算が崩れる単位）に分け、領域ごとに環境変数で値を選べる。名前は `settings.DOMAINS`、取れる値は `settings.DOMAIN_KINDS`、領域 → 関数は `sources.DOMAIN_METHODS`:
+
+| 領域 | 環境変数 | 関数（エンドポイント） | 取れる値 |
+|---|---|---|---|
+| `chain` | `DATA_SOURCE_CHAIN` | `chain` | `bigquery` / `file`（`CHAIN_FILE`）/ `quotes`（`QUOTES_FILE`・`CALENDAR_FILE`）/ `none` |
+| `calendar` | `DATA_SOURCE_CALENDAR` | `calendar` | `bigquery` / `file`（`CALENDAR_FILE`）/ `none` |
+| `iv` | `DATA_SOURCE_IV` | `atm_iv` | `bigquery` / `none` |
+| `daily` | `DATA_SOURCE_DAILY` | `atm_daily` | `bigquery` / `none` |
+| `bars` | `DATA_SOURCE_BARS` | `future_bars`・`option_bars` | `bigquery` / `none` |
+| `jscc` | `DATA_SOURCE_JSCC` | `jscc_scenarios`・`jscc_factors` | `bigquery` / `none` |
+
+- 領域の変数が無い・空なら `DATA_SOURCE` から決める（今と同じ応答になる対応表 `settings.LEGACY_DOMAINS`）: `bigquery` → 全領域 `bigquery`、`file` → chain `file`・他 `none`、`quotes` → chain `quotes`・calendar `file`・他 `none`
+- `none` の領域: 板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`（今の `file`・`quotes` と同じ扱い。画面は欠けた領域を「読めない」・概算にして止まらない）
+- 起動時の検証（`Settings.__post_init__`・`from_env`。ValueError の文は許される値を並べ、入力値を入れない）: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`
+- 組み立て: 領域の上書きが 1 つも無ければ今の `BUILDERS[DATA_SOURCE]`（本番の経路。1 行も変えない）、あれば `sources.Composite`（領域 → 値 → 部品の表 `sources.PARTS`。各関数を領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService`（キャッシュ・single-flight・`MAX_BYTES_BILLED`）は 1 つを共有する = クエリ費用（7.3）は増えない。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
+- 名乗り: `GET /api/sources`（7.1）が領域ごとの値と取れる期間の始まりを返す（BigQuery を呼ばない）
+- テスト: `api/tests/test_sources.py` が 192 通り（chain 4 × calendar 3 × 2^4）の全部で 8 本が応答すること、`DATA_SOURCE` だけと同じ値を 6 領域で明示した設定の応答（状態・本文・ETag・Cache-Control）の一致、runner が 1 つだけ作られることを固める
+- 本番（`infra/prod`）は `DATA_SOURCE` も領域の変数も渡さない = 全領域 `bigquery`
 
 板の JSON は版 1 のまま。画面は欠けうる項目に耐える: 板全体で気配の IV（`bid_iv`・`ask_iv`）が無ければ「データ元の IV 欠損」の印を出さず、板の IV 列は気配の価格から Black-76（限月の F・T・r）で求める（`data/normalize.ts` の `SideInfo.bidIv`・`askIv`、`Chain.quoteIvProvided`）。`delayed_minutes = 0` は「遅れなし」。IV・データ元のグリーク・ATM の表示（`is_atm`）・約定・取引高が全行 NULL の板（気配だけの供給元。optionchan が取り込み元を差し替えたときも列は残り NULL になる）でも、`bigquery` の経路の `/api/chain`・画面・AI のツールと文脈が動く（IV 推移の「今」の 1 点は出ない）。AI は板の JSON のこれらの列を直接は読まず、気配から計算した値を使う。違いうるのは、気配が両側とも無く約定だけがある側からスマイルの節点を作らなくなる分だけ（合成の板では AI の結果はデータ元の値がある板と同じ。テストは `docs/data-sources.md` 2 章。#272）。データ形式・足し方は `docs/data-sources.md`。
 
@@ -1122,7 +1142,7 @@ F の推定・補間・ATM の判定はブラウザ（`model/`）。`sq_date`・
 | IaC の置き場所 | このリポジトリ（`infra/bootstrap` を所有者が apply、`infra/prod` を CI が apply）。必要なものの一覧・名前は付録 B、手順は `infra/README.md` | optionchan-gcp 側の変更を不要にする |
 | API の言語 | Python（Flask / gunicorn）。ビューアーの `bq.py` / `settings.py` / テスト / Dockerfile を写す | BigQuery の読み方・セキュリティヘッダ・テストの流儀が揃う。API は薄い |
 | 静的ファイル | Vite のビルド成果物を Flask から配る（環境変数 `STATIC_DIR` のディレクトリの `/`（`index.html`、`no-cache`）と `/assets/<path>`（`immutable`）と、`/` 直下の決まった 5 つの名前（`/manifest.webmanifest`・`/favicon.svg`・`/apple-touch-icon.png`・`/icon-192.png`・`/icon-512.png`。`no-cache`、Content-Type は名前ごとに固定、名前の集合は `app.py` の定数 1 か所で変数を含む経路を作らない。#90）。未設定なら 404）。イメージへの同梱はリポジトリ直下の `Dockerfile` の Node ステージ（`npm ci --ignore-scripts` → `npm run build` の `dist/` を `/app/static` に置き、`STATIC_DIR` はイメージの環境変数。#36）。CDN なし。ローカルは Vite の `server.proxy` で `/api` → `127.0.0.1:8080` の Flask（同一オリジン維持） | CSP `script-src 'self'` |
-| 設定 | `GCP_PROJECT`（`bigquery` のとき必須）、`BQ_DATASET`（既定 `optionchan_tokyo`）、`BQ_LOCATION`（既定 `asia-northeast1`）、`MAX_BYTES_BILLED`（既定かつ上限 512 MiB）、`DATA_SOURCE`（`bigquery` / `file` / `quotes`。`file` は `CHAIN_FILE` の JSON をそのまま `/api/chain` で返し、`/api/calendar` は 503。GCP なしの起動確認・clone した人向け。`quotes` は `QUOTES_FILE` の中立の気配の一覧と `CALENDAR_FILE`（`/api/calendar` と同じデータ形式）から板を組み立てる。7.4「API の供給元」・`docs/data-sources.md`。#154）、`CHAIN_FILE`、`QUOTES_FILE`、`CALENDAR_FILE`、`STATIC_DIR`。詳細は `api/README.md`。AI の資格情報（#133・#184）は `AI_CREDENTIAL`（`api_key` / `oauth_token` / `wif`。未設定は AI 無効）と、`api_key` / `oauth_token` なら `ANTHROPIC_API_KEY` か `ANTHROPIC_AUTH_TOKEN` の片方（Secret Manager の参照）、`wif` なら Anthropic の WIF の ID `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID`（必須）・`ANTHROPIC_SERVICE_ACCOUNT_ID`・`ANTHROPIC_WORKSPACE_ID`（任意）を（Secret を使わない）通常の値で（秘密ではないが個人の値。GitHub の repository variables から。ID トークンは中継がメタデータサーバーから取る）。Terraform の変数 `ai_credential` と `anthropic_*` で選ぶ（[ADR-0001](adr-0001-ai-credentials-secret-manager.md) と追補）。AI の中継（#134）は `AI_MODEL`（既定 `claude-opus-5-5`。料金表にあるモデルだけ）、`AI_DAILY_LIMIT_USD`（既定 3、0 < 値 ≤ 20）、`AI_BUDGET_STORE`（`firestore` が既定 / `memory` は手元の確認用）。`AI_CREDENTIAL=fake`（偽の送信先とメモリの計上。手元・テスト用。Terraform の変数は通さない）。不正な AI の設定は AI だけを無効にする（WARNING `ai_disabled`。simulator は起動する）。本番の環境変数は増やさない（DB 名はコードの定数、プロジェクトは `GCP_PROJECT`。例外は `wif` の ID） | ビューアーと同じ名前 |
+| 設定 | `GCP_PROJECT`（`bigquery` の領域があるとき必須）、`BQ_DATASET`（既定 `optionchan_tokyo`）、`BQ_LOCATION`（既定 `asia-northeast1`）、`MAX_BYTES_BILLED`（既定かつ上限 512 MiB）、`DATA_SOURCE`（`bigquery` / `file` / `quotes`。`file` は `CHAIN_FILE` の JSON をそのまま `/api/chain` で返し、`/api/calendar` は 503。GCP なしの起動確認・clone した人向け。`quotes` は `QUOTES_FILE` の中立の気配の一覧と `CALENDAR_FILE`（`/api/calendar` と同じデータ形式）から板を組み立てる。7.4「API の供給元」・`docs/data-sources.md`。#154）、領域ごとの `DATA_SOURCE_CHAIN`・`DATA_SOURCE_CALENDAR`・`DATA_SOURCE_IV`・`DATA_SOURCE_DAILY`・`DATA_SOURCE_BARS`・`DATA_SOURCE_JSCC`（無い・空なら `DATA_SOURCE` の対応表。`GCP_PROJECT` はどれかの領域が `bigquery` のときだけ必須。7.4「領域ごとの供給元」・#412）、`CHAIN_FILE`、`QUOTES_FILE`、`CALENDAR_FILE`、`STATIC_DIR`。詳細は `api/README.md`。AI の資格情報（#133・#184）は `AI_CREDENTIAL`（`api_key` / `oauth_token` / `wif`。未設定は AI 無効）と、`api_key` / `oauth_token` なら `ANTHROPIC_API_KEY` か `ANTHROPIC_AUTH_TOKEN` の片方（Secret Manager の参照）、`wif` なら Anthropic の WIF の ID `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID`（必須）・`ANTHROPIC_SERVICE_ACCOUNT_ID`・`ANTHROPIC_WORKSPACE_ID`（任意）を（Secret を使わない）通常の値で（秘密ではないが個人の値。GitHub の repository variables から。ID トークンは中継がメタデータサーバーから取る）。Terraform の変数 `ai_credential` と `anthropic_*` で選ぶ（[ADR-0001](adr-0001-ai-credentials-secret-manager.md) と追補）。AI の中継（#134）は `AI_MODEL`（既定 `claude-opus-5-5`。料金表にあるモデルだけ）、`AI_DAILY_LIMIT_USD`（既定 3、0 < 値 ≤ 20）、`AI_BUDGET_STORE`（`firestore` が既定 / `memory` は手元の確認用）。`AI_CREDENTIAL=fake`（偽の送信先とメモリの計上。手元・テスト用。Terraform の変数は通さない）。不正な AI の設定は AI だけを無効にする（WARNING `ai_disabled`。simulator は起動する）。本番の環境変数は増やさない（DB 名はコードの定数、プロジェクトは `GCP_PROJECT`。例外は `wif` の ID） | ビューアーと同じ名前 |
 | Cloud Run | ビューアーと同じ（第 1 世代、CPU 1・512Mi・リクエスト中だけ CPU、0〜2 インスタンス、60 秒、digest 指定、同時実行 8、起動プローブ `/healthz`）。gunicorn は 1 ワーカー・8 スレッド（API のキャッシュと single-flight をインスタンス内で共有する。13.4）。`infra/prod/simulator.tf`。検証は apply 後に本番の URL で行い（`infra/README.md`「prod（Cloud Run simulator）」の確認）、戻すときは revert の PR → deploy、急ぐときは `gcloud run services update-traffic` で旧リビジョンへ（#36。リビジョンタグでの事前検証はしない） | 実績のある値。リビジョンタグはビューアーも使っておらず、初回は戻す先の旧リビジョンも利用者もいない。タグを入れると Terraform の `traffic` と deploy の 2 段階化が要る |
 | IAP の権限 | `httpsResourceAccessor`（閲覧者）は **bootstrap（所有者 apply、`local.auto.tfvars`）** に置く。付与には `roles/iap.admin` が要り、apply SA には渡さない | optionchan と同じ |
 
@@ -1525,6 +1545,7 @@ F の推定・補間・ATM の判定はブラウザ（`model/`）。`sq_date`・
   - 計上の置き場所: Firestore の名前つき DB `simulator-ai`（Native・東京）の `ai_spend/<YYYY-MM-DD（JST）>`（[ADR-0004](adr-0004-ai-spend-counter-firestore.md)。REST で読み書き、予約は `updateTime` の前提条件つきの書き込みで競合は 3 回まで読み直し、精算は `increment`）。読めない・書けない・5 秒のタイムアウトは 503 `unavailable` で送らない（閉じる側）。`sa-simulator` に DB に絞る条件つきの `datastore.user`（`infra/bootstrap`）
 - カレンダーの更新手順: **決定（2026-10-16、#39。#14 の定期同期を置き換え）** — 本番は開くたびに API から最新の版を読む（7.5）。同梱の版（`data/calendar/calendar.json`）は自動更新せず、必要なとき（期限切れが近い・新しい年の公表）に手で作り直して PR（README の手順）
 - 板が無いときの市場（#411。5.7「板が無いとき」）: 先物の限月 = 評価時刻の後で最初に SQ（9:00）を迎える四半期限月（`data/manualMarket.ts` の `manualFutureContract`）、金利は既定、保存は `ui.manual_market`（版据え置き）。IV 空欄の逆算できない文は `impliedVol` の理由ごとの 4 種（`MANUAL_IV_ERROR_TEXT`）、IV を入れた足の建値の範囲の外は 2 種（`MANUAL_ENTRY_ERROR_TEXT`）。証拠金の概算の理由は `no_board`（`板が無い（F・評価時刻は手入力）`）
+- 領域ごとの供給元（#412。7.4「領域ごとの供給元」・[ADR-0015](adr-0015-data-source-per-domain.md)）: 領域は 6 つ（`chain`・`calendar`・`iv`・`daily`・`bars`・`jscc`。板の中の OP・先物・日経平均は同じ時刻でないと崩れるので 1 領域のまま）。新しい kind は `none` だけ（領域ごとの中立のファイルの形は #413・#416 で決める）。`DATA_SOURCE` は残し、領域の変数が無いときの既定の対応表にする。名乗りは `GET /api/sources` の `{kind, since}`（as-of は既存の応答の項目から。既存の応答に項目を足さない）。上書きが無いときは今の `BUILDERS` の経路のまま（後方互換のテストで同じ応答を固める）
 
 ### 13.5 リスク
 
@@ -1713,6 +1734,10 @@ optionchan-gcp の bootstrap / prod を写すだけでは足りないもの。
   - `npm run ui:check -- --import`（`--flows` にも入る）が合成の CSV で確認表・入れた足・POST が出ないこと・列の対応の段を確かめる
 
 ## 変更履歴
+
+### 2026-12-12 供給元を領域ごとに選ぶ（#412）
+
+- 4 章の冒頭・7.1（`GET /api/sources`）・7.4（領域ごとの供給元: 6 領域・`DATA_SOURCE_<領域>`・`DATA_SOURCE` からの対応表・`none`・`Composite` と runner の共有）・8.3 の設定・13.4 に決めたこと。[ADR-0015](adr-0015-data-source-per-domain.md)
 
 ### 2026-12-12 板が無いときも手入力で始める（#411）
 

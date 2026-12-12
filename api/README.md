@@ -1,6 +1,6 @@
 # api（板・カレンダー・IV 推移・先物推移・日次の値の JSON を返す Flask と、AI の中継）
 
-optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル関数 4 本とビュー `trading_calendar_latest`、表 `atm_cm_iv`）を **読むだけ** の API と、AI アドバイザーの中継（Anthropic の Messages API。#134）。計算（F・補間・ATM）はブラウザの `model/` で行う。設計は `docs/design.md` の 7.1〜7.3・7.5・8.3・13.4「AI の中継」・14 章。供給元は `DATA_SOURCE` で差し替えられる（下の設定。供給元のアダプタ・板の契約・中立の気配の一覧の形式は `docs/data-sources.md` にある。#154）。
+optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル関数 4 本とビュー `trading_calendar_latest`、表 `atm_cm_iv`）を **読むだけ** の API と、AI アドバイザーの中継（Anthropic の Messages API。#134）。計算（F・補間・ATM）はブラウザの `model/` で行う。設計は `docs/design.md` の 7.1〜7.3・7.5・8.3・13.4「AI の中継」・14 章。供給元は `DATA_SOURCE` で差し替えられ、領域ごとに `DATA_SOURCE_<領域>` で別の供給元を選べる（下の設定。#412・`docs/adr-0015-data-source-per-domain.md`。供給元のアダプタ・板の契約・中立の気配の一覧の形式は `docs/data-sources.md` にある。#154）。
 
 | エンドポイント | 内容 |
 |---|---|
@@ -15,24 +15,31 @@ optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル�
 | `POST /api/ai/messages` | AI の中継（#134）。本文 JSON `{schema_version: 1, kind: "chat" | "diagnose" | "ask" | "preset", context, messages, topic?}`（`topic` は ask・preset のときだけ） を許可リストで検査し、サーバーが固定する引数を付けて Anthropic に送り、SSE（`accepted` → `progress` / `thinking` / `text` / `tool_use` → `done` / `error`）で流す。1 日の上限（予約と精算）・同じオリジン・`Content-Type: application/json`・本文 約 3.9 MiB（添付の分を含む。#369）・同時 2 本・1 分 10 回。利用者の発言に画像・テキストのファイルを添付できる（#369・`docs/adr-0010-ai-chat-attachments.md`）。下の「AI の中継」 |
 | `GET /api/ai/status` | AI が使えるか・モデル・資格情報の種類・数えるか・1 日の上限と残り・戻る時刻（`no-store`） |
 | `POST /api/ai/read_positions` | 建玉の一覧の画像の読み取り（#318）。本文 JSON `{schema_version: 1, image: {media_type: "image/png" \| "image/jpeg", data: <base64>}}`（768 KiB・画像は生 500,000 B・長辺 2,000 px まで）を検査し、読み取り専用のツール `report_positions` 1 本で 1 turn だけ送り、検査を通った行だけを JSON で返す（`{schema_version, kind, rows, remaining_usd}`。`no-store`）。守り・1 日の上限・同時の本数・1 分の回数は会話と共用。下の「画像の読み取り」 |
+| `GET /api/sources` | 領域ごとの供給元の名乗り（#412）`{schema_version: 1, domains: {chain, calendar, iv, daily, bars, jscc: {kind, since}}}`。`kind` は領域の値（`bigquery` / `file` / `quotes` / `none`）、`since` は `bigquery` のときだけ要求できる範囲の下限（iv・daily・bars `2010-01-01`、jscc `2026-11-16`。他は null）。設定から起動時に作る固定の本文（BigQuery・ファイルに触れない）。`Cache-Control: no-cache`、ETag なし。仕様は `docs/design.md` 7.1・7.4 |
 | `GET /healthz` | 設定の読み込みだけ（BigQuery・Anthropic・Firestore に触れない） |
 | `/`・`/assets/<path>` | `STATIC_DIR` があるときだけ、Vite のビルド成果物（`dist/`）を配る |
 | `/manifest.webmanifest`・`/favicon.svg`・`/apple-touch-icon.png`・`/icon-192.png`・`/icon-512.png` | `STATIC_DIR` があるときだけ、`dist/` 直下のこの 5 つの名前だけを配る（`no-cache`。名前の集合は `app.py` の `ROOT_FILES`。他の名前は 404。#90） |
 
-構成（`src/simulator_api/`）: `sources.py`（供給元のインターフェース `DataSource` と `DATA_SOURCE` → 実装の表 `BUILDERS`）、`quotes.py`（中立の気配の一覧 → 板の JSON。純関数。#154）、`usable.py`（使える板の判定。純関数。定数は `settings.py` の上部）、`chain.py`（板の JSON の組み立て）、`calendar.py`（SQ 日の規則と `/api/calendar` の JSON）、`atm_iv.py`（IV 推移の要求の検査・足の集約・JSON。純関数）、`atm_daily.py`（日次の値の確定した範囲・行の検査・JSON。純関数。#152）、`future_bars.py`（先物推移の読み込む範囲・足・限月・JSON。純関数。#190）、`cache.py`（TTL・LRU・期限付きの LRU と single-flight）、`service.py`（BigQuery の読み方とキャッシュ、`file`・`quotes` の供給元）、`bq.py`（SQL の読み込みと実行）、`contract.py`（optionchan との契約 = 使う列と型）、`sql/*.sql`、`app.py`（Flask・セキュリティヘッダ）、`log.py`（JSON の構造化ログ）。AI の中継は `ai/`: `shape.py`（形式の検査）・`tools.py`（ツールの登録。#135 で 6 本）・`allowlist.py`（要求の許可リストと送る本文の組み立て直し。純関数）・`budget.py`（料金表・見積もり・予約 / 精算・JST の日）・`firestore_store.py`（日の計上。REST）・`gateway.py`（SDK の薄い包みと偽の送信先）・`guard.py`（同じオリジン・同時の本数・回数）・`relay.py`（エンドポイントの本体・SSE・ログ）。
+構成（`src/simulator_api/`）: `sources.py`（供給元のインターフェース `DataSource` と `DATA_SOURCE` → 実装の表 `BUILDERS`、領域ごとの部品の表 `PARTS` と束ねる `Composite`、`/api/sources` の本文。#412）、`quotes.py`（中立の気配の一覧 → 板の JSON。純関数。#154）、`usable.py`（使える板の判定。純関数。定数は `settings.py` の上部）、`chain.py`（板の JSON の組み立て）、`calendar.py`（SQ 日の規則と `/api/calendar` の JSON）、`atm_iv.py`（IV 推移の要求の検査・足の集約・JSON。純関数）、`atm_daily.py`（日次の値の確定した範囲・行の検査・JSON。純関数。#152）、`future_bars.py`（先物推移の読み込む範囲・足・限月・JSON。純関数。#190）、`cache.py`（TTL・LRU・期限付きの LRU と single-flight）、`service.py`（BigQuery の読み方とキャッシュ、`file`・`quotes` の供給元）、`bq.py`（SQL の読み込みと実行）、`contract.py`（optionchan との契約 = 使う列と型）、`sql/*.sql`、`app.py`（Flask・セキュリティヘッダ）、`log.py`（JSON の構造化ログ）。AI の中継は `ai/`: `shape.py`（形式の検査）・`tools.py`（ツールの登録。#135 で 6 本）・`allowlist.py`（要求の許可リストと送る本文の組み立て直し。純関数）・`budget.py`（料金表・見積もり・予約 / 精算・JST の日）・`firestore_store.py`（日の計上。REST）・`gateway.py`（SDK の薄い包みと偽の送信先）・`guard.py`（同じオリジン・同時の本数・回数）・`relay.py`（エンドポイントの本体・SSE・ログ）。
 
 ## 設定（環境変数）
 
 | 名前 | 既定 | 意味 |
 |---|---|---|
 | `DATA_SOURCE` | `bigquery` | `bigquery` / `file` / `quotes`。`file` は `CHAIN_FILE` の JSON をそのまま `/api/chain` で返す（GCP なしで動かす用。`/api/calendar` は 503 で、画面は同梱の取引カレンダーを使う）。`quotes` は `QUOTES_FILE` の中立の気配の一覧と `CALENDAR_FILE` から板を組み立てる（`/api/calendar` は `CALENDAR_FILE`。`/api/atm_iv`・`/api/atm_daily`・`/api/future_bars` は 503。データ形式は `docs/data-sources.md` 4 章） |
-| `GCP_PROJECT` | なし（`bigquery` のとき必須） | BigQuery のプロジェクト ID |
+| `DATA_SOURCE_CHAIN` | なし（`DATA_SOURCE` から） | 板（`/api/chain`）の供給元: `bigquery` / `file`（`CHAIN_FILE`）/ `quotes`（`QUOTES_FILE`・`CALENDAR_FILE`）/ `none`（503） |
+| `DATA_SOURCE_CALENDAR` | なし（`DATA_SOURCE` から） | 取引カレンダー（`/api/calendar`）: `bigquery` / `file`（`CALENDAR_FILE`）/ `none`（503。画面は同梱の版） |
+| `DATA_SOURCE_IV` | なし（`DATA_SOURCE` から） | IV 推移（`/api/atm_iv`）: `bigquery` / `none`（503） |
+| `DATA_SOURCE_DAILY` | なし（`DATA_SOURCE` から） | 日次の値（`/api/atm_daily`）: `bigquery` / `none`（503） |
+| `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `none`（503） |
+| `DATA_SOURCE_JSCC` | なし（`DATA_SOURCE` から） | JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`）: `bigquery` / `none`（200 の `unavailable` / `no_source`） |
+| `GCP_PROJECT` | なし（`bigquery` の領域があるとき必須） | BigQuery のプロジェクト ID |
 | `BQ_DATASET` | `optionchan_tokyo` | データセット |
 | `BQ_LOCATION` | `asia-northeast1` | ロケーション |
 | `MAX_BYTES_BILLED` | `536870912` | 1 ジョブのクエリ量の上限（バイト。1〜512 MiB。超える値は起動時にエラー）。`atm_cm_iv`・`future_bars`・`option_bars` のジョブはこれと 64 MiB、`atm_cm_daily` のジョブはこれと 128 MiB、`jscc_scenario`（#382）はこれと 256 MiB、ほかの JSCC の 3 つは 64 MiB の小さい方（`settings.QUERY_MAX_BYTES_BILLED`） |
 | `CHAIN_FILE` | なし | `DATA_SOURCE=file` の板の JSON |
 | `QUOTES_FILE` | なし | `DATA_SOURCE=quotes` の気配の一覧（要求ごとに読む。書き換えれば [最新] で新しい板） |
-| `CALENDAR_FILE` | なし | `DATA_SOURCE=quotes` の取引カレンダー（`/api/calendar` と同じデータ形式。同梱の `../data/calendar/calendar.json` を指せる） |
+| `CALENDAR_FILE` | なし | `DATA_SOURCE=quotes`（chain `quotes`）と calendar `file` の取引カレンダー（`/api/calendar` と同じデータ形式。同梱の `../data/calendar/calendar.json` を指せる） |
 | `STATIC_DIR` | なし | 静的ファイルのディレクトリ（`index.html`・`assets/`・直下の manifest とアイコン） |
 | `AI_CREDENTIAL` | `none`（未設定も同じ） | AI の資格情報の種類: `oauth_token`（本番の既定。Claude のサブスクリプションの OAuth トークンを Claude Agent SDK 経由で送る。数えない。規約は自分で確かめる = `docs/adr-0005-ai-oauth-via-agent-sdk.md`）/ `wif` / `api_key`（本番。Terraform の変数 `ai_credential`）/ `fake`（偽の送信先とメモリの計上。手元・テスト用。Anthropic を呼ばない）。不正な値は AI だけを無効にする |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` | なし | 選んだ方だけ（本番は Secret Manager の参照）。両方ある・選んだ方が無いときは AI を無効にする（WARNING `ai_disabled`。値は出さない）。中継が読み、SDK には明示で片方だけを渡す（`oauth_token` は CLI の子プロセスに `CLAUDE_CODE_OAUTH_TOKEN` としてだけ渡し、子の `ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_API_KEY` は空で上書きする）。`wif` のときはどちらかがあれば AI を無効にする（`ai_credential_conflict`） |
@@ -40,6 +47,16 @@ optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル�
 | `AI_MODEL` | `claude-opus-5-5` | 料金表（`settings.AI_PRICES`）にあるモデルだけ |
 | `AI_DAILY_LIMIT_USD` | `3` | 1 日（JST）の上限（USD。0 < 値 ≤ 20、小数 2 桁まで） |
 | `AI_BUDGET_STORE` | `firestore`（`fake` は `memory`） | 日の計上の置き場所。`firestore` は名前つき DB `simulator-ai`（`GCP_PROJECT` が要る）、`memory` はインスタンスのメモリ（冷えると 0 に戻る。`api_key` / `wif` で使うと WARNING `ai_budget_memory`）。`oauth_token` は数えない（`wif` は `api_key` と同じく実額で数える） |
+
+領域の変数（`DATA_SOURCE_<領域>`。#412）が無い・空なら `DATA_SOURCE` から決める（今と同じ応答になる対応表。`settings.LEGACY_DOMAINS`）:
+
+| `DATA_SOURCE` | chain | calendar | iv・daily・bars・jscc |
+|---|---|---|---|
+| `bigquery`（既定） | `bigquery` | `bigquery` | `bigquery` |
+| `file` | `file` | `none` | `none` |
+| `quotes` | `quotes` | `file` | `none` |
+
+値の前後の空白は落とす。解決した 6 領域の値は起動時のログ `data_sources`（種類だけ）。未知の値・要るファイルの欠け・（`bigquery` の領域があるのに）`GCP_PROJECT` の欠けは起動時にエラー。領域の変数を 1 つでも渡すと領域ごとに部品を束ねる（`sources.Composite`。`bigquery` の領域が複数でも BigQuery の runner は 1 つ）。仕様は `docs/data-sources.md` 3.1・`docs/design.md` 7.4。
 
 実値（プロジェクト ID など）はリポジトリに書かない。
 
@@ -54,6 +71,9 @@ GCP_PROJECT=<PROJECT_ID> uv run --locked flask --app simulator_api.app run -p 80
 DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json uv run --locked flask --app simulator_api.app run -p 8080
 # 自分の API から書き出した気配の一覧（docs/data-sources.md 4 章のデータ形式）
 DATA_SOURCE=quotes QUOTES_FILE=<気配の一覧の JSON> CALENDAR_FILE=../data/calendar/calendar.json uv run --locked flask --app simulator_api.app run -p 8080
+# 領域ごとに混ぜる（#412）: 板は合成の板のファイル、取引カレンダーは同梱の版、他は無し（GCP なし）
+DATA_SOURCE_CHAIN=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
+  DATA_SOURCE_IV=none DATA_SOURCE_DAILY=none DATA_SOURCE_BARS=none DATA_SOURCE_JSCC=none uv run --locked flask --app simulator_api.app run -p 8080
 # AI の中継（偽の送信先。鍵・GCP なし。応答は決まった文で、Anthropic を呼ばない）
 AI_CREDENTIAL=fake DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json uv run --locked flask --app simulator_api.app run -p 8080
 ```
@@ -76,7 +96,7 @@ uv run --locked ruff check
 uv run --locked pytest -q
 ```
 
-- 供給元のアダプタは `tests/test_sources.py`、中立の気配の一覧は `tests/test_quotes.py`（合成の板から作った一覧 → 板が元と一致・形式の規則・不正入力・`DATA_SOURCE=quotes` の応答。実際の API は呼ばない）
+- 供給元のアダプタは `tests/test_sources.py`（領域ごとの供給元の 192 通りの組み合わせ・`DATA_SOURCE` だけとの応答の一致・runner の共有。#412）、中立の気配の一覧は `tests/test_quotes.py`（合成の板から作った一覧 → 板が元と一致・形式の規則・不正入力・`DATA_SOURCE=quotes` の応答。実際の API は呼ばない）
 - BigQuery は偽の runner（`tests/support.py` の `FakeRunner`）。板は合成（`fixtures/synthetic/*.json` から作る round-trip と、判定用の小さな合成の板）
 - 契約（AC25）: `OPTIONCHAN_SCHEMA_DIR=<optionchan の固定コミットの checkout>/schema uv run --locked pytest -q -rs tests/test_contract.py`（`schema/tokyo` と `schema/cm` を使う。`contract.py` の `schema_file` は `schema/` からの相対パス）。固定コミットは `contract/optionchan_commit.txt`（40 桁の SHA）。CI はリポジトリ変数 `OPTIONCHAN_REPO`（`<OWNER>/<REPO>`）があるときだけその SHA を sparse checkout して照合する（未設定なら notice を出してスキップ）
 - SQL の dry run（課金 0。CI では動かさない）: `OPTIONCHAN_BQ_TEST=1 OPTIONCHAN_BQ_PROJECT=<PROJECT_ID> uv run --locked pytest -q -s tests/test_sql_bq.py`（ADC。見積もりが 512 MiB 以下（`atm_cm_iv`・`future_bars` は足ごとの最大の範囲で 64 MiB 以下、`atm_cm_daily` は全期間で 128 MiB 以下。2026-10-19 に約 61.9 MiB）で、結果の列・型が `contract.py`（集計するクエリは `OUTPUTS`）と一致）。ADC が無い手元では、`sql/*.sql` の `${project}`・`${dataset}` を埋めて `bq query --use_legacy_sql=false --dry_run --format=json --parameter=...` に標準入力で渡すと、`statistics.query.totalBytesProcessed` と `schema` で同じことを確かめられる

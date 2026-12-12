@@ -73,6 +73,12 @@ def _encode(obj) -> tuple[bytes, bytes]:
     return body, gzip.compress(body, compresslevel=6, mtime=0)
 
 
+def encode_payload(obj, etag: str | None = None) -> Payload:
+    """JSON の値 → 応答（他のエンドポイントと同じ詰め方。/api/sources が使う。#412）"""
+    body, gz = _encode(obj)
+    return Payload(body, gz, etag)
+
+
 class _Budget:
     def __init__(self, monotonic):
         self._monotonic = monotonic
@@ -608,6 +614,67 @@ class FileChainService:
         return jscc_unavailable(req.date, "no_source")
 
 
+def _read_limited(path: Path, code: str) -> bytes:
+    """大きさの上限（QUOTES_MAX_FILE_BYTES）を超えるファイルは読まずに 503"""
+    try:
+        if path.stat().st_size > st.QUOTES_MAX_FILE_BYTES:
+            log("WARNING", "file_too_large", code=code)
+            raise Unavailable(code)
+        return path.read_bytes()
+    except OSError:
+        raise Unavailable(code) from None
+
+
+class NoSource:
+    """領域の値が none（#412）: その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503（理由の符号
+    no_source。ログだけ）、JSCC 2 本は 200 の unavailable / no_source（画面は概算に戻す）"""
+
+    def chain(self) -> ChainResult:
+        raise Unavailable("no_source")
+
+    def calendar(self) -> Payload:
+        raise Unavailable("no_source")
+
+    def atm_iv(self, req) -> Payload:
+        raise Unavailable("no_source")
+
+    def atm_daily(self) -> Payload:
+        raise Unavailable("no_source")
+
+    def future_bars(self, req) -> Payload:
+        raise Unavailable("no_source")
+
+    def option_bars(self, req) -> Payload:
+        raise Unavailable("no_source")
+
+    def jscc_scenarios(self, req) -> Payload:
+        return jscc_unavailable(req.date, "no_source")
+
+    def jscc_factors(self, req) -> Payload:
+        return jscc_unavailable(req.date, "no_source")
+
+
+class CalendarFileService:
+    """取引カレンダーのファイル（CALENDAR_FILE。/api/calendar と同じ形の JSON）。calendar の領域の file（#412）と
+    QuotesFileService の calendar が使う（1 実装）。要求ごとに読む。検証の失敗は 503（ログは JSON の位置だけ）"""
+
+    def __init__(self, calendar_file: Path):
+        self.calendar_file = calendar_file
+
+    def load(self) -> cal_mod.Calendar:
+        raw = _read_limited(self.calendar_file, "calendar_file")
+        try:
+            return cal_mod.from_json(json.loads(raw))
+        except ValueError as e:
+            log("WARNING", "calendar_file_invalid", detail=str(e))
+            raise Unavailable("calendar_file") from None
+
+    def calendar(self) -> Payload:
+        cal = self.load()
+        body, gz = _encode(cal_mod.calendar_json(cal, source="file"))
+        return Payload(body, gz, f'"{int(cal.version_at.timestamp())}"')
+
+
 class QuotesFileService:
     """DATA_SOURCE=quotes: 利用者が自分の API から書き出した中立の気配の一覧（QUOTES_FILE）と取引カレンダー
     （CALENDAR_FILE。/api/calendar と同じ形）から板を組み立てる（quotes.py。#154）。要求ごとに読む（file と同じ）。
@@ -617,29 +684,11 @@ class QuotesFileService:
         self.quotes_file = quotes_file
         self.calendar_file = calendar_file
         self.clock = clock
-
-    @staticmethod
-    def _read(path: Path, code: str) -> bytes:
-        """大きさの上限（QUOTES_MAX_FILE_BYTES）を超えるファイルは読まずに 503"""
-        try:
-            if path.stat().st_size > st.QUOTES_MAX_FILE_BYTES:
-                log("WARNING", "file_too_large", code=code)
-                raise Unavailable(code)
-            return path.read_bytes()
-        except OSError:
-            raise Unavailable(code) from None
-
-    def _calendar(self) -> cal_mod.Calendar:
-        raw = self._read(self.calendar_file, "calendar_file")
-        try:
-            return cal_mod.from_json(json.loads(raw))
-        except ValueError as e:
-            log("WARNING", "calendar_file_invalid", detail=str(e))
-            raise Unavailable("calendar_file") from None
+        self._cal = CalendarFileService(calendar_file)
 
     def chain(self) -> ChainResult:
-        cal = self._calendar()
-        raw = self._read(self.quotes_file, "quotes_file")
+        cal = self._cal.load()
+        raw = _read_limited(self.quotes_file, "quotes_file")
         try:
             q = quotes.parse_quotes(json.loads(raw))
             obj, reason = quotes.chain_from_quotes(q, cal, self.clock())
@@ -655,9 +704,7 @@ class QuotesFileService:
         return ChainResult(body, gz, None, reason=reason, snapshot_at=q.snapshot_at)
 
     def calendar(self) -> Payload:
-        cal = self._calendar()
-        body, gz = _encode(cal_mod.calendar_json(cal, source="file"))
-        return Payload(body, gz, f'"{int(cal.version_at.timestamp())}"')
+        return self._cal.calendar()
 
     def atm_iv(self, req) -> Payload:
         raise Unavailable("quotes_source")

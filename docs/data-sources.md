@@ -71,6 +71,33 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - `BUILDERS`: 環境変数 `DATA_SOURCE` の値 → 実装（`bigquery` = `ChainService`、`file` = `FileChainService`、`quotes` = `QuotesFileService`）。キーは `settings.DATA_SOURCES` と同じ（`api/tests/test_sources.py`）。未知の値は起動時にエラー
 - `bigquery` の読み方・クエリ・キャッシュ・single-flight・`MAX_BYTES_BILLED` は #154 で変えていない（`docs/design.md` 7.2・7.3）
 
+### 3.1 領域ごとの供給元（#412・[ADR-0015](adr-0015-data-source-per-domain.md)）
+
+領域ごとに供給元がばらばらでありうる前提で、`DataSource` の 8 関数を 6 つの **領域**（同じ時点・同じ定義で揃っていないと計算が崩れる単位）に分け、領域ごとに環境変数で値を選べる。名前は `settings.DOMAINS`、取れる値は `settings.DOMAIN_KINDS` の 1 か所:
+
+| 領域 | 環境変数 | 中身（関数） | 取れる値 |
+|---|---|---|---|
+| `chain`（板） | `DATA_SOURCE_CHAIN` | `chain`（OP の気配・約定・先物・日経平均。同じ時刻でないと崩れるので中は分けない） | `bigquery` / `file`（`CHAIN_FILE`）/ `quotes`（`QUOTES_FILE`・`CALENDAR_FILE`）/ `none` |
+| `calendar`（取引カレンダー） | `DATA_SOURCE_CALENDAR` | `calendar` | `bigquery` / `file`（`CALENDAR_FILE`）/ `none` |
+| `iv`（IV 推移） | `DATA_SOURCE_IV` | `atm_iv` | `bigquery` / `none` |
+| `daily`（日次の値） | `DATA_SOURCE_DAILY` | `atm_daily` | `bigquery` / `none` |
+| `bars`（足） | `DATA_SOURCE_BARS` | `future_bars`・`option_bars` | `bigquery` / `none` |
+| `jscc`（JSCC） | `DATA_SOURCE_JSCC` | `jscc_scenarios`・`jscc_factors`（同じ回の取り込みで揃っていないと使えない） | `bigquery` / `none` |
+
+- 領域の変数が無い・空なら `DATA_SOURCE` から決める（`DATA_SOURCE` と領域の変数はどちらも前後の空白を落として読む。解決した 6 領域の値は起動時にログ `data_sources` に種類だけ出す）（今と同じ応答になる対応表。`settings.LEGACY_DOMAINS`）:
+
+  | `DATA_SOURCE` | chain | calendar | iv・daily・bars・jscc |
+  |---|---|---|---|
+  | `bigquery`（既定） | `bigquery` | `bigquery` | `bigquery` |
+  | `file` | `file` | `none` | `none` |
+  | `quotes` | `quotes` | `file` | `none` |
+
+- `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
+- 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`。エラーの文は許される値を並べる（入力値は入れない）
+- 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。8 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
+- 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
+- 例（手元）: 板は自分の気配の一覧、JSCC と過去データは BigQuery = `DATA_SOURCE_CHAIN=quotes QUOTES_FILE=… CALENDAR_FILE=… GCP_PROJECT=…`（他の領域は既定の `bigquery`）
+
 ## 4. 中立の気配の一覧（`DATA_SOURCE=quotes`。形式のバージョン 1）
 
 `QUOTES_FILE`（このデータ形式の JSON）と `CALENDAR_FILE`（`/api/calendar` と同じデータ形式。同梱の `data/calendar/calendar.json` を指せる）を読み、`api/src/simulator_api/quotes.py` が板の JSON にする。要求ごとに読み直すので、利用者のスクリプトがファイルを書き換えれば [最新] で新しい板になる。
@@ -101,7 +128,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 ## 5. 新しい供給元の足し方
 
 1. **いちばん手軽な方法（コードを足さない）**: 自分の API から気配を取り出して上の中立のデータ形式の JSON を書くスクリプトを自分の環境で動かし、API を `DATA_SOURCE=quotes QUOTES_FILE=… CALENDAR_FILE=…` で起動する（`api/README.md`「手元で動かす」）。供給元の API の利用条件（本人の利用に限る・加工の禁止など）は自分で確かめる
-2. **API の中に供給元を足す**: `DataSource` を満たすクラスを書き（取得 → `quotes.parse_quotes` / `quotes.chain_from_quotes` で板に。無いエンドポイントは `Unavailable`）、`settings.DATA_SOURCES` と `sources.BUILDERS` に名前を足す。テストは合成の応答（架空の値）で書き、実際の API は CI で呼ばない。費用・回数の上限（クエリ量・流量制限）はキャッシュと single-flight で守る（`service.ChainService` が参考になる実装）
+2. **API の中に供給元を足す**: 足したい領域の関数（3.1 の表）を持つクラスを書き（取得 → `quotes.parse_quotes` / `quotes.chain_from_quotes` で板に。無いエンドポイントは `Unavailable`）、`settings.DOMAIN_KINDS` のその領域と `sources.PARTS` に名前を足す（領域ごとに選べる。`DATA_SOURCE` の一括の値にも足すときは `settings.DATA_SOURCES`・`LEGACY_DOMAINS`・`sources.BUILDERS` も）。`api/tests/test_sources.py` の組み合わせのテストが新しい値も回す。テストは合成の応答（架空の値）で書き、実際の API は CI で呼ばない。費用・回数の上限（クエリ量・流量制限）はキャッシュと single-flight で守る（`service.ChainService` が参考になる実装）
 3. 板の JSON のデータ形式（バージョン 1）は変えない。新しい項目が要るならバージョンを上げる設計を先にする（`docs/design.md` 7.1）
 
 ## 6. 未確認・残り

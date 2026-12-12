@@ -17,10 +17,13 @@
 - POST /api/ai/messages: AI の中継（SSE。許可リスト・費用の 1 日上限・同じオリジン。ai/relay.py。#134）
 - GET /api/ai/status: AI が使えるか・1 日の上限と残り（ai/relay.py。#134）
 - POST /api/ai/read_positions: 建玉の一覧の画像 1 枚を読み取る（JSON。ai/relay.py・ai/read_positions.py。#318）
+- GET /api/sources: 領域ごとの供給元の名乗り（kind と取れる期間の始まり since。sources.sources_json。#412）。起動時に
+  作った固定の本文（BigQuery・ファイルに触れない）。パラメータは読まない。Cache-Control: no-cache
 - GET /healthz: 設定の読み込みだけ（BigQuery・Anthropic・Firestore に触れない）
 - 静的ファイル: 環境変数 STATIC_DIR があるときだけ / と /assets/<path>（Vite のビルド成果物 = dist/）と、
   dist/ 直下の決まった名前（ROOT_FILES。manifest とアイコン。#90）
-- 中身は供給元（sources.py の DataSource。DATA_SOURCE = bigquery / file / quotes）が返す
+- 中身は供給元（sources.py の DataSource。DATA_SOURCE = bigquery / file / quotes と領域ごとの DATA_SOURCE_<領域>）が
+  返す
 - 認証はアプリでは行わない（Cloud Run の IAP）。IAP のヘッダは読まない・ログに出さない
 """
 
@@ -121,8 +124,12 @@ def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None 
     if ai_cfg is None:
         ai_cfg = st.ai_from_env()
     clock = clock or _now
-    # 供給元（DATA_SOURCE → 実装の表は sources.py。#154）
+    # 供給元（DATA_SOURCE・DATA_SOURCE_<領域> → 実装の表は sources.py。#154・#412）
     service = sources.build(cfg, runner, clock, monotonic or time.monotonic)
+    # 領域ごとの名乗り（設定から 1 回だけ作る。ETag なし）
+    sources_payload = sources.sources_payload(cfg)
+    # 解決した 6 領域の値（種類だけ。パス・プロジェクトは出さない）
+    log("INFO", "data_sources", domains=cfg.sources())
     relay = _ai_relay(ai_cfg, ai_gateway, ai_store, ai_registry, clock, monotonic or time.monotonic)
 
     @app.after_request
@@ -239,6 +246,11 @@ def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None 
         if res.status_code == 200 and short:
             res.headers["Cache-Control"] = f"private, max-age={st.JSCC_NOT_READY_MAX_AGE_SECONDS}"
         return res
+
+    @app.get("/api/sources")
+    def api_sources():
+        # パラメータは読まない（知らないパラメータは無視）
+        return _payload_response(sources_payload, "no-cache")
 
     @app.get("/api/atm_daily")
     def api_atm_daily():
