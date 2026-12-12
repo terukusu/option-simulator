@@ -135,3 +135,48 @@ def test_jscc_scenario_set_nested_columns():
     sub = {f["name"]: f for f in fields["scenarios"].get("fields", [])}
     assert sub["scenario_type"]["type"] == "STRING"
     assert sub["scenario_type"].get("mode") == "REQUIRED"
+
+
+def _jscc_doc_tables() -> dict[str, list[list[str]]]:
+    """docs/data-sources.md 7.8 の表（見出し `#### \\`表名\\`` ごとの行。セルは前後の空白を落とす）"""
+    text = (API_ROOT.parent / "docs" / "data-sources.md").read_text(encoding="utf-8")
+    m = re.search(r"^### 7\.8 .*?$(.*?)(?=^## |^### )", text, re.S | re.M)
+    assert m, "docs/data-sources.md に 7.8 の節が無い"
+    tables: dict[str, list[list[str]]] = {}
+    current = None
+    for line in m.group(1).splitlines():
+        h = re.match(r"^#### `(\w+)`", line)
+        if h:
+            current = h.group(1)
+            tables[current] = []
+        elif current and line.startswith("| `"):
+            tables[current].append([c.strip() for c in line.strip().strip("|").split("|")])
+    return tables
+
+
+def test_jscc_contract_doc_matches_relations():
+    # #414（K18）: 利用者向けの JSCC の契約（data-sources 7.8）は contract.py の JSCC の Relation と同じ表・列・型・
+    # 必須・配列。表ごとに、同じ表を読む Relation の列・必須・配列の和
+    want: dict[str, dict[str, tuple[str, bool, bool]]] = {}
+    for q, rel in contract.RELATIONS.items():
+        if not q.startswith("jscc_"):
+            continue
+        cols = want.setdefault(rel.name, {})
+        for col, typ in rel.columns:
+            prev = cols.get(col)
+            assert prev is None or prev[0] == typ, f"{rel.name}.{col} の型が Relation の間で違う"
+            req = col in rel.required or (prev is not None and prev[1])
+            rep = col in rel.repeated or (prev is not None and prev[2])
+            cols[col] = (typ, req, rep)
+    assert len(want) == 5
+    tables = _jscc_doc_tables()
+    assert set(tables) == set(want)
+    for name, rows in tables.items():
+        got = {}
+        for row in rows:
+            assert len(row) == 5, (name, row)
+            col = row[0].strip("`")
+            assert col not in got, f"{name}.{col} が 2 行ある"
+            assert row[2] in ("必須", "—") and row[3] in ("配列", "—"), (name, row)
+            got[col] = (row[1], row[2] == "必須", row[3] == "配列")
+        assert got == want[name], name
