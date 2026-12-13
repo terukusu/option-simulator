@@ -150,10 +150,10 @@ def test_jscc_scenario_set_nested_columns():
 
 
 def _jscc_doc_tables() -> dict[str, list[list[str]]]:
-    """docs/data-sources.md 7.8 の表（見出し `#### \\`表名\\`` ごとの行。セルは前後の空白を落とす）"""
+    """docs/data-sources.md 7.7 の表（見出し `#### \\`表名\\`` ごとの行。セルは前後の空白を落とす）"""
     text = (API_ROOT.parent / "docs" / "data-sources.md").read_text(encoding="utf-8")
-    m = re.search(r"^### 7\.8 .*?$(.*?)(?=^## |^### )", text, re.S | re.M)
-    assert m, "docs/data-sources.md に 7.8 の節が無い"
+    m = re.search(r"^### 7\.7 .*?$(.*?)(?=^## |^### )", text, re.S | re.M)
+    assert m, "docs/data-sources.md に 7.7 の節が無い"
     tables: dict[str, list[list[str]]] = {}
     current = None
     for line in m.group(1).splitlines():
@@ -167,7 +167,7 @@ def _jscc_doc_tables() -> dict[str, list[list[str]]]:
 
 
 def test_jscc_contract_doc_matches_relations():
-    # #414（K18）: 利用者向けの JSCC の契約（data-sources 7.8）は contract.py の JSCC の Relation と同じ表・列・型・
+    # #414（K18）: 利用者向けの JSCC の契約（data-sources 7.7）は contract.py の JSCC の Relation と同じ表・列・型・
     # 必須・配列。表ごとに、同じ表を読む Relation の列・必須・配列の和
     want: dict[str, dict[str, tuple[str, bool, bool]]] = {}
     for q, rel in contract.RELATIONS.items():

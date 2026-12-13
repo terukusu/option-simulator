@@ -33,7 +33,7 @@ optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル�
 | `DATA_SOURCE_IV` | なし（`DATA_SOURCE` から） | IV 推移（`/api/atm_iv`）: `bigquery` / `none`（503） |
 | `DATA_SOURCE_DAILY` | なし（`DATA_SOURCE` から） | 日次の値（`/api/atm_daily`）: `bigquery` / `none`（503） |
 | `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `none`（503） |
-| `DATA_SOURCE_JSCC` | なし（`DATA_SOURCE` から） | JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`）: `bigquery` / `none`（200 の `unavailable` / `no_source`。清算値の板は 503）。板が `file`・`quotes` でも `bigquery` を指定できる（`GCP_PROJECT` が要る。#414）。JSCC の表の契約は `docs/data-sources.md` 7.8 |
+| `DATA_SOURCE_JSCC` | なし（`DATA_SOURCE` から） | JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`）: `bigquery` / `none`（200 の `unavailable` / `no_source`。清算値の板は 503）。板が `file`・`quotes` でも `bigquery` を指定できる（`GCP_PROJECT` が要る。#414）。JSCC の表の契約は `docs/data-sources.md` 7.7 |
 | `GCP_PROJECT` | なし（`bigquery` の領域があるとき必須） | BigQuery のプロジェクト ID |
 | `BQ_DATASET` | `optionchan_tokyo` | データセット |
 | `BQ_LOCATION` | `asia-northeast1` | ロケーション |
