@@ -30,9 +30,9 @@ optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル�
 | `DATA_SOURCE` | `bigquery` | `bigquery` / `file` / `quotes`。`file` は `CHAIN_FILE` の JSON をそのまま `/api/chain` で返す（GCP なしで動かす用。`/api/calendar` は 503 で、画面は同梱の取引カレンダーを使う）。`quotes` は `QUOTES_FILE` の中立の気配の一覧と `CALENDAR_FILE` から板を組み立てる（`/api/calendar` は `CALENDAR_FILE`。`/api/atm_iv`・`/api/atm_daily`・`/api/future_bars` は 503。データ形式は `docs/data-sources.md` 4 章） |
 | `DATA_SOURCE_CHAIN` | なし（`DATA_SOURCE` から） | 板（`/api/chain`）の供給元: `bigquery` / `file`（`CHAIN_FILE`）/ `quotes`（`QUOTES_FILE`・`CALENDAR_FILE`）/ `none`（503） |
 | `DATA_SOURCE_CALENDAR` | なし（`DATA_SOURCE` から） | 取引カレンダー（`/api/calendar`）: `bigquery` / `file`（`CALENDAR_FILE`）/ `none`（503。画面は同梱の版） |
-| `DATA_SOURCE_IV` | なし（`DATA_SOURCE` から） | IV 推移（`/api/atm_iv`）: `bigquery` / `none`（503） |
-| `DATA_SOURCE_DAILY` | なし（`DATA_SOURCE` から） | 日次の値（`/api/atm_daily`）: `bigquery` / `none`（503） |
-| `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `none`（503） |
+| `DATA_SOURCE_IV` | なし（`DATA_SOURCE` から） | IV 推移（`/api/atm_iv`）: `bigquery` / `none`（503）。過去データ（この行と下の 2 行）は BigQuery 前提で `file` は無い（`docs/design.md` 13.1 の K25）。表の契約は `docs/data-sources.md` 8.4 |
+| `DATA_SOURCE_DAILY` | なし（`DATA_SOURCE` から） | 日次の値（`/api/atm_daily`）: `bigquery` / `none`（503）。表の契約は `docs/data-sources.md` 8.4 |
+| `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `none`（503）。表の契約は `docs/data-sources.md` 8.4 |
 | `DATA_SOURCE_JSCC` | なし（`DATA_SOURCE` から） | JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`）: `bigquery` / `none`（200 の `unavailable` / `no_source`。清算値の板は 503）。板が `file`・`quotes` でも `bigquery` を指定できる（`GCP_PROJECT` が要る。#414）。JSCC の表の契約は `docs/data-sources.md` 7.7 |
 | `GCP_PROJECT` | なし（`bigquery` の領域があるとき必須） | BigQuery のプロジェクト ID |
 | `BQ_DATASET` | `optionchan_tokyo` | データセット |

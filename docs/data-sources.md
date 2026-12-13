@@ -66,7 +66,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 画面（#415。`docs/design.md` 5.7「今の板が取れないとき」）: 板が無い（または表示中が清算値の板）ときに `/api/chain` が失敗（ログイン切れを除く）したら読み、保存した最後の板と `snapshot_at` の新しい方を出す。市場ピルに警告のタグ「前営業日の清算値」・理由の 1 行・供給元の板の行「JSCC の清算値（MM/DD）」。bid = ask の板なので F は合成先物（パリティ）、スマイル・ATM は mid = 清算値段（板全体で気配の IV が無い = 上の `bid_iv` の行の規則）。気配の幅に関わる値（スプレッドコスト）は「—」、裁定のチェックの幅は呼値の 2 倍。今の必要証拠金の JSCC の基準日は D（板の時刻 D 15:45 の前営業日ではない）。テストは `tests/data/settlement.test.ts`・`tests/ui/settlement.test.ts`（合成の清算値の板 `fixtures/synthetic/settlement_chain.json`。`scripts/synthBoard.ts` の `buildSettlementChainJson`）、画面は `npm run ui:check -- --settlement`
 
-取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は optionchan の表だけから作っており、他の供給元では 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
+取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は BigQuery の表（既定は optionchan。契約は 8.4。`docs/design.md` 13.1 の K25）だけから作っており、その領域が `bigquery` でない（`DATA_SOURCE=file`・`quotes` の既定は `none`。3.1）と 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
 
 ## 3. API の供給元のアダプタ
 
@@ -99,6 +99,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
   | `quotes` | `quotes` | `file` | `none` |
 
 - `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`、清算値の板は 503。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
+- 過去データ（`iv`・`daily`・`bars`）と `jscc` の取れる値は `bigquery` / `none` だけ（`file` は作らない。`docs/design.md` 13.1 の K25・K18）。optionchan 以外のデータを使うなら、契約の表（過去データは 8.4、JSCC は 7.7）を BigQuery に用意する
 - 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`。エラーの文は許される値を並べる（入力値は入れない）
 - 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。9 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足・清算値の板は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
 - 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
@@ -138,6 +139,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 1. **いちばん手軽な方法（コードを足さない）**: 自分の API から気配を取り出して上の中立のデータ形式の JSON を書くスクリプトを自分の環境で動かし、API を `DATA_SOURCE=quotes QUOTES_FILE=… CALENDAR_FILE=…` で起動する（`api/README.md`「手元で動かす」）
 2. **API の中に供給元を足す**: 足したい領域の関数（3.1 の表）を持つクラスを書き（取得 → `quotes.parse_quotes` / `quotes.chain_from_quotes` で板に。無いエンドポイントは `Unavailable`）、`settings.DOMAIN_KINDS` のその領域と `sources.PARTS` に名前を足す（領域ごとに選べる。`DATA_SOURCE` の一括の値にも足すときは `settings.DATA_SOURCES`・`LEGACY_DOMAINS`・`sources.BUILDERS` も）。`api/tests/test_sources.py` の組み合わせのテストが新しい値も回す。テストは合成の応答（架空の値）で書き、実際の API は CI で呼ばない。費用・回数の上限（クエリ量・流量制限）はキャッシュと single-flight で守る（`service.ChainService` が参考になる実装）
 3. 板の JSON のデータ形式（バージョン 1）は変えない。新しい項目が要るならバージョンを上げる設計を先にする（`docs/design.md` 7.1）
+4. 過去データ・JSCC は、契約の表（8.4・7.7）を BigQuery に用意すればコードを足さずに動く（K25・K18）。BigQuery 以外の置き場から読むなら 2 の方法で自分の部品を書く（simulator は過去データ・JSCC の `file` を持たない）
 
 ## 6. 未確認・残り
 
@@ -150,11 +152,11 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - J-Quants の日次の値（清算値・IV）で板を組む「清算値モード」
 - optionchan 側で取り込み元を差し替えられるようになったとき（optionchan のリポジトリの EPIC）の、契約の照合（固定コミットの更新）・iv30 の定義の差の確認・この文書の更新（#257）。IV・グリーク・ATM の表示・約定が空の板で画面・API・AI が動くことは合成の板で確認済み（#272。2 章の「テスト」）
 - IV 推移の「今」の 1 点を、データ元の IV が無い板で気配から計算し直すか（今は出さない。optionchan の iv30 の定義が決まってから。#257）
-- 過去データ（IV 推移・日次の値・先物推移・銘柄の推移）の差し替え先: 中立のファイルの形の案と候補の比較は 8 章（#416）。有料の契約・iv30 の定義・貯める前の過去の扱いは `docs/design.md` 13.1 の K22〜K24 で決定済み（8.6）。実装は #423・#424・#431
 
 決まったもの:
 
 - 前営業日の清算値段から作る板（#415 で実装済み。`docs/design.md` 13.1 の K20 の案 A。JSCC の配り方・係数の作り手は K18・K19、契約は 7.7）
+- 過去データ（IV 推移・日次の値・先物推移・銘柄の推移）は BigQuery 前提（`docs/design.md` 13.1 の K25。#433）。契約は 8.4、候補の比較と板の蓄積から作れるかは 8.1〜8.3、有料の契約・iv30 の定義・貯める前の過去は K22〜K24（8.5）。過去データの `file` の供給元・変換のスクリプトは作らない（#423・#424・#431 は閉じた）
 
 ## 7. JSCC の公開データ（#413）
 
@@ -419,7 +421,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 ## 8. 過去データの差し替え先（#416）
 
-過去データの 4 本（IV 推移 `/api/atm_iv`・日次の値 `/api/atm_daily`・先物推移 `/api/future_bars`・銘柄の推移 `/api/option_bars`。領域 `iv`・`daily`・`bars`。3.1）を、optionchan の BigQuery の表と切り離して差し替えられるかの調査（Spike。確認日 2026-12-12）。続く実装の Issue の切り方の前提にする。**有料の契約・iv30 の定義・貯める前の過去の扱いはこの章では決めない**（観察を集め、判断は 8.6 と `docs/design.md` 13.2 の D20〜D22 に回す）。市場の値は書かず、件数・期間・大きさ・誤差の要約だけを書く。
+過去データの 4 本（IV 推移 `/api/atm_iv`・日次の値 `/api/atm_daily`・先物推移 `/api/future_bars`・銘柄の推移 `/api/option_bars`。領域 `iv`・`daily`・`bars`。3.1）を、optionchan の BigQuery の表と切り離して差し替えられるかの調査（Spike。確認日 2026-12-12）と、その後の決定。**過去データの 4 本は BigQuery 前提**（`docs/design.md` 13.1 の K25。JSCC の K18 と同じ）で、このリポジトリが示すのは 8.4 のインターフェイスの契約（表・列・型・意味）だけ。ファイル用のアダプタ・変換のスクリプトは使う人が用意する（simulator は過去データの `file` を持たない）。8.1〜8.3 は Spike の観察（契約の表を自分で作るときの材料）、決定（K22〜K25）と判断の前の記録は 8.5。市場の値は書かず、件数・期間・大きさ・誤差の要約だけを書く。
 
 ### 8.1 Q1 必要最小限（使う機能 × 項目・期間・粒度）
 
@@ -445,14 +447,14 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 | 候補 | 取れる期間 | 粒度 | 費用（公開の範囲） | iv | daily | bars（先物） | bars（銘柄） |
 |---|---|---|---|---|---|---|---|
-| (a) 利用者が自分で貯めた板（`quotes` の気配の一覧を時刻ごとに保存したもの。8.3） | 貯め始めてから（それより前は作れない） | 貯める間隔（1 分〜1 時間） | 0 円（板の供給元の費用は 1 章。置き場は 8.3 の大きさ） | 作れる（データ元の IV と `is_atm` が無い板は定義の判断が要る。D21） | 作れる | 作れる（`future.price` があれば） | 作れる（約定は `price` がある板だけ） |
+| (a) 利用者が自分で貯めた板（`quotes` の気配の一覧を時刻ごとに保存したもの。8.3） | 貯め始めてから（それより前は作れない） | 貯める間隔（1 分〜1 時間） | 0 円（板の供給元の費用は 1 章。置き場は 8.3 の大きさ） | 作れる（データ元の IV と `is_atm` が無い板の定義は K23 の案 A。8.4） | 作れる | 作れる（`future.price` があれば） | 作れる（約定は `price` がある板だけ） |
 | (b) 日次の有料データ API（1 章の表の日次の候補 = J-Quants） | 未確認（この Spike では仕様・料金のページを閲覧していない。確かめる方法: 公開の API 仕様の「データの提供期間」を読む） | 日次（1 章: 27:00 ごろ更新） | 1 章の記述（スタンダード以上・月 3,300 円・税込。2025-08 の報道。要再確認） | 1d だけ（行使価格ごとの IV・基準ボラティリティから日次の値を組む。定義は iv30 と違う） | 作れる見込み（1・2 限月の清算値・IV・原資産価格。時刻は清算の時点で日中の終値ではない） | 日足だけ（先物の日次の四本値があるかは未確認） | 日足の四本値・清算値（気配・気配の IV が無い） |
 | (c) JSCC の公開ファイルの清算値段（7 章） | 2023-07-31 から（2023-11-06 より前は参考ファイル。7.1） | 1 営業日 1 回（1600 版） | 0 円（取得と置き場は 7.2） | 1d だけ（清算値段から Black-76 で IV を出して組む。定義は iv30 と違う） | 作れる（先物の清算値段 = f1・f2、清算値段の IV = iv・v1・v2。時刻は清算の時点） | 1 日 1 点（四本値は無い） | 1 日 1 点の清算値段（気配・約定が無い） |
 | (d) 証券会社の API の過去の足 | IB: 期限が過ぎた先物は満期から 2 年まで、**期限が過ぎたオプションは無い**。kabu ステーション API・立花 e 支店 API: 先物・オプションの過去の足を返す口が仕様に無い | IB: 1 分以上の足（30 秒以下は 6 か月まで。取得の回数の制限あり: 小さい足で 10 分に 60 回まで・同じ要求を 15 秒以内に繰り返さない） | IB: 口座・データの購読（非プロの額は未確認。1 章） | 未確認（IB の IV の足が日経225 の先物・指数に出るかは未確認） | 作れない（終わった限月のオプションが無い） | IB は作れる見込み（2 年まで） | 作れない（終わった限月が無い。今の限月だけなら IB で貯められる = (a) と同じ） |
 | (e) 無料の公開データ（日経平均プロフィルの指数値、FRED の日経平均） | 未確認（日経平均プロフィルの無料のダウンロードは日次 3 年分という検索結果のみ） | 日次 | 無料（指数のダウンロード）。ほかに有料のデータ（年間契約） | 1d だけ・**別の定義**（日経平均ボラティリティー・インデックスは iv30 と別の算出方法の指数） | 作れない（フォワード・最終取引日が無い。`f1`・`l1` は必須） | 作れない（指数で先物ではない） | 作れない |
 | (f) 今の optionchan の表（基準） | 3 表とも 2018-10-19〜2026-12-11（データのある日 2,498 = UTC の日付の数）。`atm_cm_iv` 約 167 万行（`iv30` あり 88%）、`future_price` 約 167 万行、`option_price_hourly` 約 2,000 万行・取引最終日 100 個（2018-11-08 から） | 1 分（iv・先物）・1 時間（銘柄） | D8 の共有の上限の中 | 今のまま | 今のまま | 今のまま | 今のまま |
 
-- 観察: Q1 の最小限（2018-10 からの日次と 1 分の IV・先物・銘柄の 1 時間足）を **ひとつで満たす候補は (f) だけ**。(a) は形はそろうが期間が貯め始めから、(b)(c) は日次だけ（1m・1h の IV 推移・銘柄の 1 時間足は作れない）、(d) は終わった限月のオプションが無い、(e) は定義が違い IV だけ。組み合わせ（例: daily を (b) か (c)、iv・bars を (a)）は、領域ごとに供給元を分けられる今の作り（3.1）でそのまま表せる。組み合わせたときは iv と daily の定義が違いうる（8.4 の `definition`）
+- 観察: Q1 の最小限（2018-10 からの日次と 1 分の IV・先物・銘柄の 1 時間足）を **ひとつで満たす候補は (f) だけ**。(a) は形はそろうが期間が貯め始めから、(b)(c) は日次だけ（1m・1h の IV 推移・銘柄の 1 時間足は作れない）、(d) は終わった限月のオプションが無い、(e) は定義が違い IV だけ。組み合わせ（例: daily を (b) か (c)、iv・bars を (a)）は、領域ごとに供給元を分けられる今の作り（3.1）でそのまま表せる。組み合わせたときは iv と daily の定義が違いうる（8.4 の「iv30 の定義」）
 - 日次の候補 (b)(c) で daily を作ると、`t` が清算の時点（日中の終値の 15:00 ではない）・`iv` が iv30 と違う定義になる。追証マップ・`iv_stats`・再生は日々の比・差を使うので形は崩れないが、今の系列とつなぐと段差が出うる（未測。確かめる方法: 同じ日の (f) の `atm_daily` と (c) から組んだ値の差の分位を、値を書かずに測る）
 
 ### 8.3 Q3 板の蓄積から作れるか
@@ -462,7 +464,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 | 案 | 基準 k0 | 行使価格ごとの IV | 30 日の補間 | 差（合成の板。下） |
 |---|---|---|---|---|
 | 今 | `is_atm` の行使価格 | `bid_iv`・`ask_iv` の中値（データ元） | 今の規則（m1 / interp / m2） | — |
-| A | 正規化の ATM の基準 B（限月の合成先物の最寄り。`docs/design.md` 5.9） | 気配の価格から Black-76（限月の F・T・r）で求めた bid・ask の IV の中値（正規化が `bid_iv` の無い板で出す板の IV 列と同じ） | 今と同じ | 差の絶対値 中央値 0.001pt・90% 0.002〜0.003pt・最大 0.003pt |
+| A（K23 で採用） | 正規化の ATM の基準 B（限月の合成先物の最寄り。`docs/design.md` 5.9） | 気配の価格から Black-76（限月の F・T・r）で求めた bid・ask の IV の中値（正規化が `bid_iv` の無い板で出す板の IV 列と同じ） | 今と同じ | 差の絶対値 中央値 0.001pt・90% 0.002〜0.003pt・最大 0.003pt |
 | B | （使わない） | 自前のスマイル（`docs/design.md` 5.3）の F での IV（モデルの ATM IV） | 今と同じ分散の補間（限月の日数は SQ 9:00 まで） | 中央値 0.008〜0.027pt・90% 0.026〜0.081pt・最大 0.110pt |
 
 - 測り方: 合成の板（`scripts/synthBoard.ts` の `latest`・`night_early`・`pre_open` の 3 つ × スナップショットの日を 0〜29 日ずらした 10 通り × 種 10 通り = 各 100 枚、m1 10・interp 80・m2 10）で、今の定義の iv30 と、同じ板を `quotesOnlyChainJson`（データ元の IV・`is_atm` などを null）にしてから案 A・B で求めた iv30 の差。値が出なかった板は 0 枚。コマンド: scratchpad の vitest のファイル（`scripts/synthBoard.ts`・`data/normalize.ts`・`model/constantMaturity.ts`・`model/smile.ts` を import）を `npx vitest run --config <scratchpad の設定>` で実行。環境は Node 24.22・vitest 5.0.2
@@ -470,7 +472,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 - **読み方の注意**: 合成の板のデータ元の IV は、生成に使った真の F で気配の価格から Black-76 で求めたもの（`scripts/synthBoard.ts` の `ivPct`）なので、案 A の差が小さいのは作りの上で当然で、**定義の差の下限**（仕組みが同じことの確認）にすぎない。実データでの差は、データ元の IV と Black-76 の整合（`docs/design.md` 付録 A.3: RMSE 0.13〜0.22pt）と、データ元の ATM 表示と合成先物の最寄りの一致（同 付録 A.4: 74〜82%）の程度に効く。実データでの差は未測（確かめる方法: optionchan の板の数日分で今の定義と案 A を並べ、差の分位だけを記録する。#257 の iv30 の差の確認と同じ作業）
 - 案 B は節点の作り方（OTM 側だけ・補間）の差が出る分、A より差が大きい。A は「データ元の IV の代わりに気配から求める」だけの置き換えで、今の定義の手順（近い 5 本・9 本・補間）を保つ
 
-**(2) 足**:
+**(2) 足**（どれも 8.4 の契約の表の列と同じ意味で作れば、API がそのまま読む）:
 
 - 先物の足: 貯めた板の `future.price`・`future.price_time`（任意）を時刻の順に並べ、今の `/api/future_bars` と同じ規則（`price_time` の分で切る・始 / 終は `(price_time, snapshot_at)` の順で最初 / 最後・高 / 安は最大 / 最小・`price` が無い / 0 以下の行は捨てる・`m` は取引カレンダーから）で 1 分足に束ねる。`price_time` が無い供給元は `snapshot_at` で代える（立会の外で止まった値の扱いが変わる）。1 分より粗く貯めると 1m の足はその間隔の点になる
 - 銘柄の 1 時間足: 板の行（限月 × 行使価格 × 種別）ごとに、時（`started_at` = 時の始まり）で束ねる。`option_price_hourly` の列と同じ意味: `mid_open/high/low/close` = 両側気配の mid の始高安終、`bid_close`・`ask_close`・`bid_iv_close`・`ask_iv_close` = 時の中の最後の行の気配と気配の IV（IV が無い板は案 A と同じく Black-76 で求めるか null）、`trade_close`・`iv_close` = 時の中の最後の約定（`price`・`iv`。無い板は null）、`last_at` = 時の中の最後のスナップショット。取引最終日は板の `last_trading_day`
@@ -487,78 +489,96 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 - 測り方: 合成の板（`latest` 404 行使価格・`--wide` 644 行使価格（件数は種別でその 2 倍））を `quotes` の形（4 章）にして 1 回分の JSON の大きさを測り、60 回分を時刻と気配を少しずつ変えて NDJSON にまとめた gzip の大きさから 1 行あたりに直し、実際の板の行数（約 1,100 件 = 2 限月の行使価格 × 種別。`docs/design.md` 4.3）に掛けた。1 行（行使価格 × 種別 = 1 件）あたり 生 約 74 B（bid / ask だけ）・約 170 B（任意の項目も）、gzip 約 9 B・約 17 B。合成の気配は実際より規則的で、gzip の効きは実データより良く出うる（目安）
 - 参考: optionchan の `option_price` は 2,498 日で 1 日平均 約 48 MB（BigQuery の論理サイズ、約 30 万行 / 日。2026-12-12 のパーティションのメタデータ）
-- 1 ファイルの上限（16 MiB。`QUOTES_FILE` と同じ）に合わせると、1 分の生の JSON は 1 回 1 ファイル（約 80〜190 KB）で、1 日をまとめるなら gzip が要る
-- **貯め始める前の過去は作れない**: 再生の出来事（2018-12 から）・`iv_stats` の all・追証マップの過去の点の大半・終わった限月の銘柄の推移は、貯め始めてからの分しか無い。埋めるには、daily だけなら (b)(c) と組む（(c) は 2023-07 から = 2024-08 以降の 4 件の出来事だけ）、全部なら (f)。どれを採るかは D22
+- 貯めた板は API が読むものではない（API が読むのは 8.4 の表だけ）ので、置き場と形は使う人が決める。参考: 1 分の生の JSON は 1 回 約 80〜190 KB
+- **貯め始める前の過去は作れない**: 再生の出来事（2018-12 から）・`iv_stats` の all・追証マップの過去の点の大半・終わった限月の銘柄の推移は、貯め始めてからの分しか無い。埋めるには、daily だけなら (b)(c) と組む（(c) は 2023-07 から = 2024-08 以降の 4 件の出来事だけ）、全部なら (f)。決定は K24（貯めてから使う。もっと前の過去が要る人は自分で用意して 8.4 の表に入れる）
 
-### 8.4 Q4 中立のファイルの形の案
+### 8.4 過去データのインターフェイスの契約（#433。K25）
 
-`quotes`（4 章）・JSCC（7.4）と同じ考え方: 利用者・変換のスクリプトがこの形で書けば、API はアダプタ無しで読む。API は今と同じ応答（`docs/design.md` 7.1）を作る（束ね・取引日の切り方・キャッシュは API の側）。版の上げ方も同じ（項目を足すだけなら版はそのまま、意味・単位を変えたら上げる）。
+過去データの 3 領域（`DATA_SOURCE_IV`・`DATA_SOURCE_DAILY`・`DATA_SOURCE_BARS` が `bigquery`）が読む BigQuery の表の形。optionchan を使わずに過去データを自分で用意する人（板を貯めて作る・日次の候補から組む・ほかの置き場から移す人）は、この形の表を用意すれば `/api/atm_iv`・`/api/atm_daily`・`/api/future_bars`・`/api/option_bars` がそのまま動き、8.1 の機能（IV 推移・AI の `iv_stats`・追証マップの過去の点・過去の急落の再生・先物推移・AI の `technicals`・銘柄の推移）が使える。応答の形は `docs/design.md` 7.1 のまま（足に束ねる・日次の値を選ぶのは SQL と API）。ファイルを読む供給元（`file`）・変換のスクリプトは simulator に無く、使う人が用意する（K25）。
 
-| 領域 | ファイル（置き場は環境変数のディレクトリ） | 項目 | 型 | 単位・意味 | 必須 |
-|---|---|---|---|---|---|
-| iv | `<IV_DIR>/YYYY-MM.json`（月ごと。1 分の点で 1 か月 約 2.5 万点 = 約 1〜2 MB） | `iv_version` | 整数 | 1 | 必須 |
-| iv | 同 | `source` | 文字列（英数字と `_ . -`、40 文字まで） | 名乗り（`quotes` と同じ規則） | 任意 |
-| iv | 同 | `definition` | 文字列 | iv30 の定義の名前（例 `cm30`（今の定義 = データ元の IV）・`cm30_quotes`（8.3 の案 A）・それ以外の定義はその名前）。ファイルの中で 1 つ | 必須 |
-| iv | 同 | `points[]` | 配列 | 時刻の昇順・重複なし | 必須 |
-| iv | 同 | `points[].t` | 文字列（オフセット付きの日時） | その値の時刻（今の `created_at` に当たる） | 必須 |
-| iv | 同 | `points[].iv30` | 数 または null | 30 日固定の ATM IV（%）。null = その時刻は求まらなかった（`last_at` には数える） | 必須（null 可） |
-| daily | `<DAILY_FILE>`（1 ファイル。2,500 日で 約 0.4 MB） | `daily_version`・`source`・`definition` | 同上 | 同上（`definition` は `iv` の定義） | `source` 以外必須 |
-| daily | 同 | `days[]` | 配列 | `d` の昇順・重複なし | 必須 |
-| daily | 同 | `days[].d, t, iv, f1, l1, f2, l2, v1, v2` | 今の応答（7.1）と同じ型・単位 | `t` = その日の値の時刻（日中の終値の行。日次の候補では清算の時点）、`iv`・`v1`・`v2` は %、`f1`・`f2` は円 | `d, t, iv, f1, l1` 必須、ほかは null 可（`f2`・`l2` は組） |
-| bars（先物） | `<BARS_DIR>/future/YYYY-MM.json`（月ごと。1 分足で 1 か月 約 2.5 万本 = 約 2 MB） | `bars_version`・`source` | 同上 | — | `source` 以外必須 |
-| bars（先物） | 同 | `bars[].t, o, h, l, c` | 時刻（オフセット付き。足の始まり）・数 | 1 分足（ラージ期近の現在値。円。丸めない）。高 / 安は約定の高安ではなく現在値の最大 / 最小でもよい（今と同じ） | 必須 |
-| bars（先物） | 同 | `bars[].m` | 文字列 `YYYY-MM` または省略 | 足の限月。省略なら API が取引カレンダーから求める（今の `future_bars.contract_at`） | 任意 |
-| bars（先物） | 同 | `bars[].last_at` | 文字列（オフセット付きの日時）または省略 | 足に入った最後の値の時刻（今の足の行の `created_at` の最大と同じ意味。銘柄の `bars[].last_at` と揃える）。省略なら足の始まりで代える | 任意 |
-| bars（銘柄） | `<BARS_DIR>/option/<取引最終日>/<call\|put>-<行使価格>.json`（1 銘柄 1 ファイル = 今の要求の単位。約 2,000 本 = 約 0.3 MB） | `bars_version`・`source`・`ltd`・`k`・`type` | 同上・日付・整数・`call` / `put` | パスと同じ値（違えば形式の誤り） | `source` 以外必須 |
-| bars（銘柄） | 同 | `bars[].t, o, h, l, c, bid, ask, bid_iv, ask_iv, trade, trade_iv, last_at` | 時刻（足の始まり）・数 または null | 1 時間足（`option_price_hourly` の `started_at`・`mid_*`・`*_close`・`last_at` と同じ意味。円・%） | `t` 必須、ほかは null 可 |
+- **正は `api/src/simulator_api/contract.py`**（`atm_cm_iv`・`atm_cm_daily`・`future_bars`・`option_bars` と、日足・先物の限月に使う取引カレンダーの `trading_calendar` の 5 つの Relation。`atm_cm_iv` と `atm_cm_daily` は同じ表を読む）。下の 4 つの表は、その表名・列・型・必須・配列と一致する（`api/tests/test_contract.py` の `test_history_contract_doc_matches_relations`。列を足す・消すと落ちる）。読むのは書いた列と下の「絞り込み」の列だけで、ほかの列があってもよい。読む SQL は `api/src/simulator_api/sql/` の同じ名前のファイル
+- 型・必須・配列の表記は 7.7 と同じ（**必須** = REQUIRED。どちらでもない列は NULLABLE でよい。この 4 表に配列の列は無い）。TIMESTAMP は時刻（瞬間）、DATETIME は JST の壁時計（タイムゾーンなし）、金額は円、IV は %（小数にしない。板の JSON と同じ）
+- **1 行の単位**: `atm_cm_iv` は時刻ごとに 1 行（同じ `created_at` を 2 行にしない）、`future_price_latest` はスナップショット（`created_at`）ごとにラージ先物の期近の四半期限月の 1 行、`option_price_hourly` は (限月, 行使価格, 種別, 足の始まり) ごとに 1 行（同じ足が 2 行あれば足になる最初の行を使い、残りはログ `option_bars_duplicate` に数える）
+- **粒度**: `atm_cm_iv`・`future_price_latest` は 1 分を最小にする（画面の 1m の足が 1 分）。粗い間隔（5 分・1 時間）で入れた表もそのまま読め、1m の足がその間隔の点になるだけ。1 時間足は SQL が UNIX 秒で切り、日足は API が 1 時間足を取引日（JST + 7 時間の日付から土日と `is_trading_day = false` の日を飛ばした日。夜間は次の取引日）に束ねる。`option_price_hourly` は 1 時間足が最小（日足は API が同じ規則で束ねる）
+- **絞り込みとパーティション**（どれもクエリパラメータ。SQL の静的検査が守る = `api/tests/test_atm_iv.py`・`test_atm_daily.py`・`test_option_bars.py`）:
+  - `atm_cm_iv`: `created_at >= @start_at AND created_at < @end_at`（半開区間）。`created_at` でパーティションにする（今の表は月のパーティション）。IV 推移は 1 回に最大 3 日（1m）・100 日（1h）・400 日 + 前の 10 日（1d）、日次の値は 2010-01-01 から範囲の終わりの日（JST 0 時。含まない）までの全期間を 1 回で読む
+  - `future_price_latest`: **テーブル関数**（引数 `start_at TIMESTAMP, end_at TIMESTAMP`）で、`created_at` が `[start_at, end_at)` の行を返す（今の optionchan はスナップショットごとに最新の完了した取り込みの行を選ぶ。表をそのまま返す関数でもよい）。足の範囲の 10 分先まで読む（`FUTURE_BARS_READ_AFTER_MINUTES`）。板の領域（`DATA_SOURCE_CHAIN=bigquery`）も同じ関数の `price`・`price_time`・`contract_month` を板の時刻の 1 秒の範囲で読む（`contract.py` の `future_price`）
+  - `option_price_hourly`: `last_trading_day = @ltd AND target_price = @k AND type = @type AND started_at >= @start_at AND started_at < @end_at`。絞り込みの列は `last_trading_day`（DATE・必須。限月の最終取引日）・`target_price`（INTEGER・必須。行使価格の円）・`type`（INTEGER・必須。`1` = call、`2` = put）。今の表は `last_trading_day` の月のパーティション（`require_partition_filter`）と `target_price, type, started_at` のクラスタ。1 回は 1 銘柄の一生（取引最終日の 100 日前の JST 0 時から取引最終日の翌日の JST 0 時まで）。取引最終日が 2018-10-01 より前の銘柄はクエリを出さない（`OPTION_BARS_MIN_LTD_ISO`）
+  - `trading_calendar_latest`: ビュー（最新の版の全行）。絞らずに全行を読む
+- **1 回のクエリ量の上限**（`settings.QUERY_MAX_BYTES_BILLED` と `MAX_BYTES_BILLED` の小さい方）: `atm_cm_iv`・`future_bars`・`option_bars` 64 MiB、`atm_cm_daily` 128 MiB。超えるジョブは BigQuery が拒み 503（画面は「読めない」）。日次の値は全期間の 8 列を毎回読むので、その大きさがこの上限の中に収まる表にする
+- **確定と作り直し**: API は終わりが 48 時間より前の範囲（`ATM_IV_SETTLED_HOURS`。銘柄は取引最終日の翌日の JST 0 時から 48 時間 = `OPTION_BARS_SETTLED_HOURS`）を確定とみなして 1 日キャッシュし、日次の値は JST 8:00 に前日の日中が確定したとみなす（`ATM_DAILY_SETTLED_AT`）。表の行を作り直すならその時間の内だけにする（外を書き直すと、キャッシュが切れるまで最大 1 日は前の値が出る）
+- **iv30 の定義**（`atm_cm_iv.iv30`。`m1_*`・`m2_*` は同じ計算の限月ごとの値）:
+  - 今の定義（データ元の IV と ATM の表示がある板。optionchan の `sql/cm/atm_cm.sql` と同じ = `model/constantMaturity.ts`。`docs/design.md` 13.4 の IV 推移の「今」の 1 点）: 限月ごとに、使える気配（bid > 0、ask ≥ bid、スプレッドが中値の 30% 以下）の中値と、データ元の `bid_iv`・`ask_iv` の中値（mid IV）を使う。基準 k0 = ATM の表示（`is_atm`）の行使価格、F = k0 に近い 5 本のうち call・put の中値が両方ある行使価格の C − P + K の中央値（3 本以上。`m1_forward`・`m2_forward`）、行使価格ごとの IV = k0 に近い 9 本の call・put の mid IV の平均、限月の ATM IV = F をはさむ 2 本の IV を log K で線形に補間（`m1_iv`・`m2_iv`）。SQ = 最終取引日の次の営業日の 9:00 JST、T = SQ までの暦日（秒は切り捨て）。1 限月 = SQ がその時刻より後で最終取引日が最も早い限月、2 限月 = その次。1 限月の T1 ≥ 30 なら 1 限月の ATM IV、3 ≤ T1 < 30 なら 1・2 限月の総分散 σ²T を T について線形に補間した 30 日の値、T1 < 3 なら 2 限月の ATM IV
+  - データ元の IV・ATM の表示が無い板（`docs/design.md` 13.1 の K23 = 8.3 の (1) の案 A）: mid IV を、気配の価格から Black-76（限月の F・T・r）で求めた bid・ask の IV の中値にし、基準 k0 を合成先物の最寄り（`docs/design.md` 5.9 の基準 B）にする。ほかの手順（近い 5 本・9 本・補間・30 日の規則）は今の定義と同じ
+  - 別の定義の値（日次の候補の清算値段から求めた IV など）も入れられるが、API・画面は定義を見分けない（`/api/sources` の名乗りは `bigquery` のまま。食い違いの印 `iv_definition`（3.1）は名乗りが違うときにしか出ない）。定義を混ぜると、IV 推移・追証マップ・`iv_stats`・再生の比に段差が出うる（8.2）
+- **置き場の設定**: 7.7 と同じ（`GCP_PROJECT`・`BQ_DATASET`・`BQ_LOCATION`。`bigquery` の領域すべてで 1 つのデータセット。サービスアカウントの権限も同じ）。表・関数・列が無いとクエリが失敗して 503。IV 推移の日足・先物推移・銘柄の推移の日足は同じデータセットの `trading_calendar_latest` も読む（無ければ 503。カレンダーの領域が `file` でも、`bigquery` の過去データは BigQuery のカレンダーを使う = 3.1）
+- 例の値は書かない（市場の値。8 章の冒頭）
 
-- 大きさの上限: どのファイルも 16 MiB（`quotes` と同じ。超えたら読まずに 503）。iv・先物を月で分けるのは、1 分の粒度で 1 年分が 16 MiB を超えうるのと、今の 1 回の最大（1m 3 日・1h 100 日・1d 400 日。1d は start の 10 日前から読み足す）が最大 15 ファイルで足りるため。ファイルの月は JST で切る（`t` を +09:00 にした日付の年月）
-- 粒度: iv・先物は **1 分を最小** にし、粗く貯めたファイル（5 分・1 時間）もそのまま読める（1m の足がその間隔の点になるだけ）。日足・1 時間足は API が束ねる（今と同じ規則。取引日 = JST + 7 時間の日付から休業日を飛ばした日）。銘柄は 1 時間足を最小にする（今の表と同じ）
-- 時刻はオフセット付き、日付は `YYYY-MM-DD`、金額は円、IV は %（板の JSON と同じ）
+#### `atm_cm_iv`（30 日固定の ATM IV と 1・2 限月の値。時刻ごとに 1 行）
 
-今の 4 本の応答の各項目と案の対応:
+| 列 | 型 | 必須 | 配列 | 意味・単位 |
+|---|---|---|---|---|
+| `created_at` | TIMESTAMP | 必須 | — | その値の時刻（スナップショットの時刻）。パーティションの列。IV 推移の足の区間と `last_at`（範囲の中の最後の行。`iv30` が NULL の行も数える）、日次の値の日（JST の日付）と日中の終値の行（JST 9:00〜15:00 の両端を含む窓の最後の行）を決める |
+| `iv30` | FLOAT | — | — | 30 日固定の ATM IV（%。上の「iv30 の定義」）。NULL = その時刻は求まらなかった（足の値に入れず、全部 NULL の足は返さない）。日次の値は NULL の行を終値の候補にしない（`iv`） |
+| `m1_last_trading_day` | DATE | — | — | 1 限月の最終取引日（日次の値の `l1`）。NULL の行は終値の候補にしない |
+| `m1_forward` | FLOAT | — | — | 1 限月のフォワード F（円。`f1`）。NULL の行は終値の候補にしない。終値の行で有限で正でない日は返さない |
+| `m2_last_trading_day` | DATE | — | — | 2 限月の最終取引日（`l2`）。`m2_forward` と組で、片方でも無ければ両方 null |
+| `m2_forward` | FLOAT | — | — | 2 限月のフォワード F（円。`f2`） |
+| `m1_iv` | FLOAT | — | — | 1 限月の ATM IV（%。`v1`。過去の急落の再生の期間構造の倍率。無ければ画面は iv30 の比に戻す） |
+| `m2_iv` | FLOAT | — | — | 2 限月の ATM IV（%。`v2`。`m2_forward`・`m2_last_trading_day` の組があるときだけ使う） |
 
-| 応答 | 項目 | 案のどこから |
-|---|---|---|
-| `/api/atm_iv` | `schema_version` | API の定数（1） |
-| 同 | `tf` | 要求 |
-| 同 | `start`・`end` | 要求（今と同じ検査・既定の範囲。`end` は `min(end, now)`） |
-| 同 | `last_at` | 範囲に掛かる月のファイルの `points[].t` のうち範囲の中の最後（`iv30` が null の点も含む） |
-| 同 | `bars[].t` | API が `points[].t` を足の区間に切る（1m・1h は UNIX 秒で切る、1d は取引日の 00:00 JST） |
-| 同 | `bars[].o, h, l, c` | API が区間の中の `iv30`（null を除く）の最初・最大・最小・最後。全部 null の足は返さない |
-| `/api/atm_daily` | `schema_version` | API の定数（1） |
-| 同 | `start` | API の定数（`2010-01-01`） |
-| 同 | `end` | API（今と同じ: JST の今日（8:00 以降）/ 前日）。ファイルの `days` はそれより前だけを返す |
-| 同 | `days[].d, t, iv, f1, l1, f2, l2, v1, v2` | `<DAILY_FILE>` の `days[]` の同じ名前の項目（今と同じ検査: `iv`・`f1` が有限で正でない日は返さない、`f2`・`l2` は組、`v2` は `f2`・`l2` があるときだけ） |
-| `/api/future_bars` | `schema_version`・`tf`・`start`・`end` | `/api/atm_iv` と同じ |
-| 同 | `last_at` | 範囲の中の 1 分足の `last_at` の最大（今と同じ意味。`last_at` の無い足は足の始まりで代える = 画面の「今」の印の判定 `now.t > lastAt` は動くが、足の中の値の時刻より早めに出る） |
-| 同 | `bars[].t, o, h, l, c` | 1m はファイルの足そのまま、1h・1d は API が束ねる（始 = 最初の足の `o`、高 / 安 = 最大 / 最小、終 = 最後の足の `c`） |
-| 同 | `bars[].m` | ファイルの `m`、無ければ API が取引カレンダーから（束ねた足は最後の 1 分足の限月） |
-| `/api/option_bars` | `schema_version` | API の定数（1） |
-| 同 | `tf` | 要求（1h はファイルの足そのまま、1d は API が取引日に束ねる = 今の規則） |
-| 同 | `ltd`・`k`・`type` | 要求（検証後の値）= ファイルのパス |
-| 同 | `last_at` | 残した足の `last_at` の最大 |
-| 同 | `bars[].t, o, h, l, c, bid, ask, bid_iv, ask_iv, trade, trade_iv` | ファイルの `bars[]` の同じ名前の項目（今と同じ検査: 気配あり = mid の 4 つが有限で正で `l ≤ o, c ≤ h`、bid・ask が正で `bid ≤ ask`。気配の検査に落ちた足は捨てずに `o`〜`ask_iv` を null にし、`bid_iv`・`ask_iv` は片方ずつ null 可、約定は `trade` が正のときだけ・約定 IV は約定があり有限で正のときだけ。気配も約定も無い足は返さない、同じ `t` の 2 本目以後は捨てる） |
-| `/api/sources` | `domains.iv`・`daily`・`bars` の `kind`・`since` | `kind` = `file`、`since` = null（今の規則: `bigquery` のときだけ定数）。実際の始まりを出すなら最古のファイルを読む（今は「データの実際の始まりではない」定数なので、案では null のまま） |
+#### `future_price_latest`（先物の現在値。テーブル関数。スナップショットごとに 1 行）
 
-- **食い違いの印 `iv_definition`**（3.1）: 今は「板と IV 推移の名乗りがどちらも値を持ち違う」ときに出す（`data/sourceMismatch.ts`）。iv をファイルにすると、(1) 板が `bigquery`・iv が `file` なら、ファイルの `definition` が `cm30` でも印が出る（名乗りが違うため。偽の印）、(2) 板が `quotes`・iv が `file`（同じ人が同じ板から作った）でも、板にデータ元の IV・`is_atm` があって「今」の点が求まるとき（`ivNow`。気配だけの板では今は出ない）は印が出る、(3) 逆に、名乗りが同じ `file` どうしでも、日次の候補から作ったファイルと 1 分の点のファイルで定義が違うことは印に出ない。定義で判定するには、`/api/sources` の iv・daily に `definition`（ファイルの値。`bigquery` は `cm30`）を足し（`schema_version` は 1 のまま。知らないキーは無視）、印を「板から求める「今」の点の定義 ≠ iv の `definition`」で出す形が考えられる（板の「今」の点は、データ元の IV があれば `cm30`、案 A を入れれば `cm30_quotes`）。これは実装の Issue（8.5 の 1）で決める作りの範囲で、iv30 の定義そのもの（D21）は決めない
+| 列 | 型 | 必須 | 配列 | 意味・単位 |
+|---|---|---|---|---|
+| `created_at` | TIMESTAMP | 必須 | — | スナップショットの時刻（関数の引数の範囲で絞る列）。足の `last_at` = 足に入った行の最大 |
+| `price` | FLOAT | — | — | ラージ先物の期近の四半期限月の現在値（円。丸めない）。NULL・0 以下の行は捨てる |
+| `price_time` | DATETIME | — | — | その値がついた時刻（JST の壁時計）。足はこの時刻で切る（立会の外で値が止まった行は前の足に入り、新しい足を作らない）。始値・終値はこの時刻（同じなら `created_at`）の順で最初・最後、高値・安値は最大・最小（約定の高安ではない）。NULL の行は捨てる |
+| `contract_month` | DATE | 必須 | — | その行の先物の限月。照合のログだけに使う（足の限月 `m` は取引カレンダーから求める = 足の取引日以後に取引最終日がある最初の四半期限月） |
 
-### 8.5 Q5 実装する Issue の切り方
+#### `option_price_hourly`（銘柄ごとの 1 時間足。限月 × 行使価格 × 種別 × 足の始まりで 1 行）
 
-結論: **3 本を起票した**（3 本目は判断（`docs/design.md` 13.1 の K22〜K24）の後に起票）。候補ごとの取り込み（(b) の日次の有料 API・(c) の清算値段から日次・(e) の指数）は起票しない（K22・K24: 有料のデータを使うかは利用者の判断で、使う人は 8.4 の形のファイルにしてインポートする）。
+| 列 | 型 | 必須 | 配列 | 意味・単位 |
+|---|---|---|---|---|
+| `started_at` | TIMESTAMP | 必須 | — | 足の始まり（正時） |
+| `mid_open` | FLOAT | — | — | 両側の気配の中値（(bid + ask) / 2。円）の足の始値 |
+| `mid_high` | FLOAT | — | — | 同じ中値の高値 |
+| `mid_low` | FLOAT | — | — | 同じ中値の安値 |
+| `mid_close` | FLOAT | — | — | 同じ中値の終値（足の中の最後の気配の行） |
+| `bid_close` | INTEGER | — | — | `mid_close` の行の bid（円） |
+| `ask_close` | INTEGER | — | — | `mid_close` の行の ask（円） |
+| `bid_iv_close` | FLOAT | — | — | `mid_close` の行の bid の IV（%。有限で正でなければ null で返す） |
+| `ask_iv_close` | FLOAT | — | — | `mid_close` の行の ask の IV（%。同） |
+| `trade_close` | INTEGER | — | — | 足の中の最後の約定の値段（円。正でなければ約定なし） |
+| `iv_close` | FLOAT | — | — | `trade_close` の約定の IV（%。約定があり有限で正のときだけ返す） |
+| `last_at` | TIMESTAMP | — | — | 足に入った最後のスナップショットの時刻（応答の `last_at` = 残した足の最大。約定だけの足は NULL でよい） |
 
-| 順 | Issue（案） | 中身 | 依存・待つもの |
-|---|---|---|---|
-| 1 | 過去データの iv・daily の領域に中立のファイルの供給元 `file` を足す | 8.4 の iv・daily の形を読む `DATA_SOURCE_IV=file`（`IV_DIR`）・`DATA_SOURCE_DAILY=file`（`DAILY_FILE`）。応答は今と同じ、`/api/sources` に `definition`、`iv_definition` の印を定義で判定。合成のファイルでテスト | なし（形は中立で、どの候補を使うかの判断に依らない） |
-| 2 | 過去データの bars の領域に中立のファイルの供給元 `file` を足す | 8.4 の先物・銘柄の形を読む `DATA_SOURCE_BARS=file`（`BARS_DIR`）。応答は今と同じ | なし（1 と並べてよい。同じ読み方の部品を共有するなら 1 の後） |
-| 3 | 貯めた板（`quotes` の時刻ごとの保存）から iv・daily・bars のファイルを作るスクリプト | 8.3 の (1)(2)。データ元の IV・`is_atm` の無い板の iv30 の定義 | 1・2 の形。iv30 の定義は案 A（K23）、作れない期間は作らない（K24）。貯め方（間隔・置き場）は利用者の環境 |
+- 気配あり = `mid_*` の 4 つが有限で正、安値 ≤ 始値・終値 ≤ 高値、`bid_close`・`ask_close` が正で bid ≤ ask。そうでない足は捨てずに気配の値（四本値・bid・ask・両方の IV）を null にする。気配も約定も無い足は返さない（`docs/design.md` 7.1）
 
-- 起票しない理由: (b)(c)(e) の取り込みは、有料のデータを使うか・どの候補を使うかが利用者の判断（K22）で、使う人は 8.4 の形のファイルにすれば読める（K24）。(d) の証券会社の過去の足は終わった限月のオプションが無く、銘柄の推移・daily の最小限を満たさない（先物の足だけなら 3 のスクリプトに供給元の足を渡す形で足りる）
-- 起票した Issue: #423（1. iv・daily の `file`）・#424（2. bars の `file`）。#431（3. 貯めた板からファイルを作るスクリプト）
+#### `trading_calendar_latest`（取引カレンダーの最新の版。ビュー。休業日に当たる平日ごとに 1 行）
 
-### 8.6 Q6 オーナー判断が要るもの
+| 列 | 型 | 必須 | 配列 | 意味・単位 |
+|---|---|---|---|---|
+| `version_at` | TIMESTAMP | 必須 | — | 版の時刻（版が混ざっていれば最新の版の行だけを使う） |
+| `calendar_date` | DATE | 必須 | — | 休業日に当たる平日（祝日・年末年始など。土日の行は置かない） |
+| `is_trading_day` | BOOLEAN | 必須 | — | true = その日も取引する（祝日取引）、false = 休業。日足の取引日は false の日と土日を飛ばす。SQ・取引最終日の規則は true の日も休業日に数える（`docs/design.md` 7.5） |
+| `status` | STRING | — | — | `confirmed`（確定）/ `planned`（予定） |
+| `name` | STRING | — | — | 休業日の名前（`/api/calendar` の `name`） |
+| `covered_until` | DATE | 必須 | — | 版の値（全行で同じ）。確定の最終日 |
+| `listed_until` | DATE | 必須 | — | 版の値（全行で同じ）。載っている最後の日（これより後の平日の休業日は分からない） |
 
-**決定: `docs/design.md` 13.1 の K22〜K24（2026-12-13。H1 → K22 オーナーの本番は契約しない・ほかの利用者はその人の判断、H2 → K23 案 A、H3 → K24 貯めてから使う・前の過去は利用者が用意してインポート）**。下の表は判断の前の記録として残す（判断の前は 13.2 の D20〜D22。H1 = D20、H2 = D21、H3 = D22）。
+- カレンダーの領域（`DATA_SOURCE_CALENDAR=bigquery`）・板の領域の `bigquery` も同じビューを読む
+
+### 8.5 決定（K22〜K25）と判断の記録
+
+**決定: `docs/design.md` 13.1 の K22〜K25（2026-12-13）**:
+
+- K22（H1）: オーナーの本番は有料のデータを契約しない（optionchan の表で足りる）。ほかの利用者が有料のデータを使うかはその人の判断で、使う人は 8.4 の契約の表を用意する
+- K23（H2）: iv30 の定義は案 A（8.3 の (1)。データ元の IV がある板は今の定義のまま）。契約の `iv30` の意味として 8.4 に書いた
+- K24（H3）: 貯めてから使う（ほかの利用者が板を貯めて導入するときの話）。作れない期間は作らない。もっと前の過去が要る人は自分で用意して契約の表に入れ、画面はあるデータの範囲だけを使う。オーナーの本番は今の optionchan の表のまま
+- K25: 過去データの 4 本は BigQuery 前提（JSCC の K18 と同じ）。このリポジトリは 8.4 の契約だけを書き、ファイル用のアダプタ・変換のスクリプトは使う人が用意する。Spike の後に起票した 3 本（#423 = iv・daily の `file`、#424 = bars の `file`、#431 = 貯めた板から作るスクリプト）は作らずに閉じた。候補ごとの取り込み（8.2 の (b)(c)(e)）も作らない（有料のデータを使うか・どの候補を使うかは使う人の判断 = K22）。(d) の証券会社の過去の足は終わった限月のオプションが無く、銘柄の推移・daily の最小限を満たさない
+
+下の表は判断の前の記録として残す（判断の前は 13.2 の D20〜D22。H1 = D20、H2 = D21、H3 = D22）。
 
 | # | 論点 | 関わる候補 | 選択肢 | Spike の観察 |
 |---|---|---|---|---|
