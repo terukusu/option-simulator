@@ -12,24 +12,26 @@
 
 **所定のフォーマット（2 章の板の契約）を満たせば、どこのデータでも動く**。既定の供給元は `bigquery`（optionchan の BigQuery に毎分取り込んだ板。`docs/design.md` 4 章）で、`file`・`quotes` など別の仕組みで用意したデータでも動かせる。`quotes` は、利用者が **自分で契約した API（証券会社の API・有料のデータ API）から書き出した気配の一覧** を読み込む方式（アダプタ）で、供給元ごとに書くのは「気配を取り出してこのデータ形式で書き出す」部分だけで済むようにした。
 
+データの利用条件（ライセンス・利用規約）は使う人が判断する。この文書では扱わない（板の供給元・JSCC の公開データ・過去データの候補のどれも）。
+
 ## 1. 候補の比較（確認日 2026-10-19）
 
-日経225オプションの板（行使価格ごとの bid / ask）を、建てる前の検討に使える頻度で取れるかを見た。**どれも実際には呼んでいない**（口座・費用・契約が要るため）。条件は各社の公開ページの記述で、解釈は利用者が各社に確かめること。
+日経225オプションの板（行使価格ごとの bid / ask）を、建てる前の検討に使える頻度で取れるかを見た。**どれも実際には呼んでいない**（口座・費用・契約が要るため）。条件は各社の公開ページの記述（確認日の時点）。
 
-| 候補 | 取れる項目（日経225 OP / 先物 / 日経平均） | 頻度 | 動く場所 | 条件（口座・費用・利用規約） | 出典（確認日） |
+| 候補 | 取れる項目（日経225 OP / 先物 / 日経平均） | 頻度 | 動く場所 | 条件（口座・費用） | 出典（確認日） |
 |---|---|---|---|---|---|
-| optionchan（今の既定） | OP の bid / ask・bid / ask の IV・約定・約定 IV・データ元のグリーク・取引高・建玉・清算値・ATM の表示、ラージ先物 1 本、日経平均 | 毎分（ページの時刻で約 15 分遅れ） | クラウド（BigQuery） | 取引所の公開ページの取り込み。データの利用条件は取り込み元のサイトの規定による（利用者が確かめる） | `docs/design.md` 4 章（2026-10-19） |
-| kabu ステーション API（三菱 UFJ e スマート証券） | `/board/{symbol}` に現値・売買高・最良気配（**Bid と Ask の名前が本来と逆**: `BidPrice` = 最良売気配）・IV・Delta・Gamma・Theta・Vega（「オプション銘柄かつ日通しの場合のみ」）。`/symbolname/option` で限月・行使価格（0 = ATM）から銘柄コード。先物の清算値。建玉残の項目は見当たらない | リアルタイム（REST・PUSH） | **手元の PC**: kabu ステーション（Windows アプリ）を起動し `http://localhost:18080/kabusapi`。トークンはアプリの終了・ログアウト・早朝の強制ログアウトで無効 | 口座。kabu ステーションの Professional プラン以上で無料。情報系は秒間 10 件ほど、**登録銘柄は REST / PUSH 合わせて最大 50 銘柄**（2 限月の全行使価格（数百銘柄）は一度に持てない）。「取得した…内容は、お客さまご自身でご利用いただく場合に限り…**複製、加工、再利用、転載、第三者への販売・再配信・共同利用を禁止**」「**第三者が作成されたプログラム等を利用することを禁止**」 | https://raw.githubusercontent.com/kabucom/kabusapi/master/reference/kabu_STATION_API.yaml 、https://kabu.com/item/kabustation_api/default.html （2026-10-19） |
-| 立花証券 e 支店 API | 対象商品は日本株式（現物・信用）。マスタに先物・オプション銘柄の問い合わせはあるが、時価情報が先物・オプションに対応するかは **未確認** | リアルタイム（REQUEST / EVENT（WebSocket）） | クラウドから可（HTTPS。特定の OS・アプリに依らない） | 口座。無料。専用ページに「当社提供情報は、蓄積、編集および加工等は禁止」の記述（ページ内の扱いは要確認） | https://www.e-shiten.jp/api/ 、https://www.e-shiten.jp/e_api/ （v4r10。2026-10-19） |
-| J-Quants | `/v2/derivatives/bars/daily/options/225`: 四本値（日通し・夜間・日中）・取引高・建玉・限月・行使価格・取引最終日・SQ 日・清算値・理論価格・基準ボラティリティ・原資産価格・IV・金利。**気配（bid / ask）は無い** | 日次（27:00 ごろ更新） | クラウドから可（API キー） | スタンダード以上（検索結果では月 3,300 円・税込。2025-08 の提供元の報道発表。要再確認）。規約本文は未確認 | J-Quants の API 仕様（デリバティブの日次の四本値・データの更新時刻のページ）（2026-10-19） |
-| 楽天証券 MARKETSPEED II RSS | Excel の関数で先物 OP の時価（IV を含む市況）。関数名・項目は未確認 | リアルタイム | **手元の PC**（Windows・MARKETSPEED II・Excel） | 口座。規約未確認 | https://marketspeed.jp/guide/manual/ms2rss_function.pdf （検索結果のみ。2026-10-19） |
-| Interactive Brokers | 日経 225 の先物・オプションの気配（購読） | 遅延は無料・リアルタイムは購読 | 手元の TWS / IB Gateway 経由の API | 口座・データの購読料（非プロの額は未確認）。表示・再配布は購読の規約による | https://www.interactivebrokers.com/ibis/marketData.php （検索結果のみ。2026-10-19） |
+| optionchan（今の既定） | OP の bid / ask・bid / ask の IV・約定・約定 IV・データ元のグリーク・取引高・建玉・清算値・ATM の表示、ラージ先物 1 本、日経平均 | 毎分（ページの時刻で約 15 分遅れ） | クラウド（BigQuery） | 取引所の公開ページを取り込む（optionchan を自分の GCP で動かす。費用は BigQuery のクエリ量。`docs/design.md` 13.2 の D8） | `docs/design.md` 4 章（2026-10-19） |
+| kabu ステーション API（三菱 UFJ e スマート証券） | `/board/{symbol}` に現値・売買高・最良気配（**Bid と Ask の名前が本来と逆**: `BidPrice` = 最良売気配）・IV・Delta・Gamma・Theta・Vega（「オプション銘柄かつ日通しの場合のみ」）。`/symbolname/option` で限月・行使価格（0 = ATM）から銘柄コード。先物の清算値。建玉残の項目は見当たらない | リアルタイム（REST・PUSH） | **手元の PC**: kabu ステーション（Windows アプリ）を起動し `http://localhost:18080/kabusapi`。トークンはアプリの終了・ログアウト・早朝の強制ログアウトで無効 | 口座。kabu ステーションの Professional プラン以上で無料。情報系は秒間 10 件ほど、**登録銘柄は REST / PUSH 合わせて最大 50 銘柄**（2 限月の全行使価格（数百銘柄）は一度に持てない） | https://raw.githubusercontent.com/kabucom/kabusapi/master/reference/kabu_STATION_API.yaml 、https://kabu.com/item/kabustation_api/default.html （2026-10-19） |
+| 立花証券 e 支店 API | 対象商品は日本株式（現物・信用）。マスタに先物・オプション銘柄の問い合わせはあるが、時価情報が先物・オプションに対応するかは **未確認** | リアルタイム（REQUEST / EVENT（WebSocket）） | クラウドから可（HTTPS。特定の OS・アプリに依らない） | 口座。無料 | https://www.e-shiten.jp/api/ 、https://www.e-shiten.jp/e_api/ （v4r10。2026-10-19） |
+| J-Quants | `/v2/derivatives/bars/daily/options/225`: 四本値（日通し・夜間・日中）・取引高・建玉・限月・行使価格・取引最終日・SQ 日・清算値・理論価格・基準ボラティリティ・原資産価格・IV・金利。**気配（bid / ask）は無い** | 日次（27:00 ごろ更新） | クラウドから可（API キー） | スタンダード以上（検索結果では月 3,300 円・税込。2025-08 の提供元の報道発表。要再確認） | J-Quants の API 仕様（デリバティブの日次の四本値・データの更新時刻のページ）（2026-10-19） |
+| 楽天証券 MARKETSPEED II RSS | Excel の関数で先物 OP の時価（IV を含む市況）。関数名・項目は未確認 | リアルタイム | **手元の PC**（Windows・MARKETSPEED II・Excel） | 口座 | https://marketspeed.jp/guide/manual/ms2rss_function.pdf （検索結果のみ。2026-10-19） |
+| Interactive Brokers | 日経 225 の先物・オプションの気配（購読） | 遅延は無料・リアルタイムは購読 | 手元の TWS / IB Gateway 経由の API | 口座・データの購読料（非プロの額は未確認） | https://www.interactivebrokers.com/ibis/marketData.php （検索結果のみ。2026-10-19） |
 
 読み取れること:
 
 - **板（行使価格ごとの気配）を毎分以上で取れるのは証券会社の API**（kabu・IB。立花は未確認）。J-Quants は日次で気配が無いので、今の画面（気配の mid から F・スマイル）には足りない（清算値と IV で組む「清算値モード」（`docs/design.md` 7.2 の 5。後段）向き）
-- kabu は **手元の PC のアプリが要り**（Cloud Run から直接は呼べない）、**50 銘柄の上限**で 2 限月の全行使価格は持てない（ATM の近くに絞る・入れ替えながら読む）。さらに「第三者が作成されたプログラム等の利用の禁止」「加工の禁止」があり、clone した人が本ツールで kabu の値を使う方式が条件に合うかは **オーナー判断・証券会社への確認が要る**（#154 の懸念）
-- 証券会社の API はどれも口座が前提で、値は「本人が使う」範囲。本ツールは本人の環境（自分の GCP・手元）で動かす前提なので、他人に配ることにはならないが、規約の文言は各社で確かめる
+- kabu は **手元の PC のアプリが要り**（Cloud Run から直接は呼べない）、**50 銘柄の上限**で 2 限月の全行使価格は持てない（ATM の近くに絞る・入れ替えながら読む）
+- 証券会社の API はどれも口座が前提。本ツールは本人の環境（自分の GCP・手元）で動かす前提で、自分の口座の API から気配を書き出して読み込む（4 章の `quotes`）
 
 ## 2. 板の契約（板の JSON の必須 / 欠けうる）
 
@@ -60,7 +62,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 - `api/tests/test_service.py` の `test_roundtrip_quotes_only_board`: `bigquery` の経路で option_price の欠けうる列が全部 NULL の行 → `/api/chain` が `latest` の板（全キーあり、欠けは null）。`DATA_SOURCE=quotes` の経路は `api/tests/test_quotes.py`
 - 画面の縦・横スクロールと折り返し: `npm run ui:check -- --quotes-only`（手元の検査。dev の `/fixtures/latest.json` を気配だけの板に差し替える）
 
-清算値の板（`GET /api/settlement_chain`。#415・`docs/design.md` 13.1 K20）: 板が取れないときのフォールバックに、JSCC の 1600 版の清算値段から前営業日の板を同じ版 1 の形で返す。`reason: "settlement"`（この板だけの値。`/api/chain` は返さない）、`source: "jscc_settlement"`、`snapshot_at` = 清算値段の日 D の 15:45+09:00、`delayed_minutes: 0`、`spot` は null、`call` / `put` は `bid` = `ask` = `price` = `quotation` = 清算値段（清算値段が無い・0 以下の行は全キー null）と `quotation_date` = D、ほかの欠けうる項目（IV・グリーク・数量・建玉・約定の時刻）は null。`future.price` は D 15:45 の期近の四半期限月のラージ先物の清算値段（`price_time` は null）。OP は取引最終日 ≥ D の 2 限月。D は今日から 10 暦日の中で取り込みが succeeded の最新の日で、その日の板が使える板の判定（先物 > 0、±5%・500 円の倍数の行の清算値段の割合 ≥ 9/10）に落ちれば前の日には戻らず 503。今の板に無いキー `settlement_date`（D。`YYYY-MM-DD`）を足す（知らないキーは無視 = 前方互換。画面は今の必要証拠金の JSCC の基準日を D にそろえるのに使う）。読む表は 7.8（`jscc_ingest_runs`・`jscc_var_scenario`）と取引カレンダー（限月の取引最終日・先物の限月の規則）。API の作りは `api/README.md`
+清算値の板（`GET /api/settlement_chain`。#415・`docs/design.md` 13.1 K20）: 板が取れないときのフォールバックに、JSCC の 1600 版の清算値段から前営業日の板を同じ版 1 の形で返す。`reason: "settlement"`（この板だけの値。`/api/chain` は返さない）、`source: "jscc_settlement"`、`snapshot_at` = 清算値段の日 D の 15:45+09:00、`delayed_minutes: 0`、`spot` は null、`call` / `put` は `bid` = `ask` = `price` = `quotation` = 清算値段（清算値段が無い・0 以下の行は全キー null）と `quotation_date` = D、ほかの欠けうる項目（IV・グリーク・数量・建玉・約定の時刻）は null。`future.price` は D 15:45 の期近の四半期限月のラージ先物の清算値段（`price_time` は null）。OP は取引最終日 ≥ D の 2 限月。D は今日から 10 暦日の中で取り込みが succeeded の最新の日で、その日の板が使える板の判定（先物 > 0、±5%・500 円の倍数の行の清算値段の割合 ≥ 9/10）に落ちれば前の日には戻らず 503。今の板に無いキー `settlement_date`（D。`YYYY-MM-DD`）を足す（知らないキーは無視 = 前方互換。画面は今の必要証拠金の JSCC の基準日を D にそろえるのに使う）。読む表は 7.7（`jscc_ingest_runs`・`jscc_var_scenario`）と取引カレンダー（限月の取引最終日・先物の限月の規則）。API の作りは `api/README.md`
 
 画面（#415。`docs/design.md` 5.7「今の板が取れないとき」）: 板が無い（または表示中が清算値の板）ときに `/api/chain` が失敗（ログイン切れを除く）したら読み、保存した最後の板と `snapshot_at` の新しい方を出す。市場ピルに警告のタグ「前営業日の清算値」・理由の 1 行・供給元の板の行「JSCC の清算値（MM/DD）」。bid = ask の板なので F は合成先物（パリティ）、スマイル・ATM は mid = 清算値段（板全体で気配の IV が無い = 上の `bid_iv` の行の規則）。気配の幅に関わる値（スプレッドコスト）は「—」、裁定のチェックの幅は呼値の 2 倍。今の必要証拠金の JSCC の基準日は D（板の時刻 D 15:45 の前営業日ではない）。テストは `tests/data/settlement.test.ts`・`tests/ui/settlement.test.ts`（合成の清算値の板 `fixtures/synthetic/settlement_chain.json`。`scripts/synthBoard.ts` の `buildSettlementChainJson`）、画面は `npm run ui:check -- --settlement`
 
@@ -71,7 +73,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 `api/src/simulator_api/sources.py`:
 
 - `DataSource`（Protocol）: `chain()`（`/api/chain`）・`calendar()`（`/api/calendar`）・`atm_iv(req)`・`atm_daily()`・`future_bars(req)`（#190）・`option_bars(req)`（#319）・`jscc_scenarios(req)`（#382。JSCC の VaR パラメータ。今の必要証拠金）・`jscc_factors(req)`（#387）・`settlement_chain()`（#415。清算値段から作る前営業日の板。JSCC の領域。無い供給元は 503 の `no_source`）。失敗は `service.Unavailable`（503 `{"error":"unavailable"}`。理由の符号だけをログに）か任意の例外（503・ログは型だけ）
-- JSCC の VaR パラメータ（`/api/jscc_scenarios`。#382）は `bigquery` の供給元だけ（optionchan の JSCC の 4 表）。`file`・`quotes` は 200 の `{status: "unavailable", reason: "no_source"}` を返し、画面は今の必要証拠金を概算に戻して理由（データ元に JSCC のデータが無い）を出す。新しい供給元で JSCC のデータを持たないときも同じ（`service.jscc_unavailable`）。当て直しの r・g（`/api/jscc_factors`。#387。optionchan が JSCC の表から当てはめた派生の表）も同じ扱い（`file`・`quotes` は `no_source`、画面はシナリオの点・テール・追証の線を概算に戻す）。`no_source` になるのは `file`・`quotes` の既定（`DATA_SOURCE_JSCC` を指定しないとき）だけで、`DATA_SOURCE_JSCC=bigquery`（`GCP_PROJECT` が要る）を足せば板が `file`・`quotes` でも JSCC の計算になる（#414。応答は全領域 `bigquery` と同じ。JSCC の表を自分で用意するときの契約は 7.8）
+- JSCC の VaR パラメータ（`/api/jscc_scenarios`。#382）は `bigquery` の供給元だけ（optionchan の JSCC の 4 表）。`file`・`quotes` は 200 の `{status: "unavailable", reason: "no_source"}` を返し、画面は今の必要証拠金を概算に戻して理由（データ元に JSCC のデータが無い）を出す。新しい供給元で JSCC のデータを持たないときも同じ（`service.jscc_unavailable`）。当て直しの r・g（`/api/jscc_factors`。#387。optionchan が JSCC の表から当てはめた派生の表）も同じ扱い（`file`・`quotes` は `no_source`、画面はシナリオの点・テール・追証の線を概算に戻す）。`no_source` になるのは `file`・`quotes` の既定（`DATA_SOURCE_JSCC` を指定しないとき）だけで、`DATA_SOURCE_JSCC=bigquery`（`GCP_PROJECT` が要る）を足せば板が `file`・`quotes` でも JSCC の計算になる（#414。応答は全領域 `bigquery` と同じ。JSCC の表を自分で用意するときの契約は 7.7）
 - `BUILDERS`: 環境変数 `DATA_SOURCE` の値 → 実装（`bigquery` = `ChainService`、`file` = `FileChainService`、`quotes` = `QuotesFileService`）。キーは `settings.DATA_SOURCES` と同じ（`api/tests/test_sources.py`）。未知の値は起動時にエラー
 - `bigquery` の読み方・クエリ・キャッシュ・single-flight・`MAX_BYTES_BILLED` は #154 で変えていない（`docs/design.md` 7.2・7.3）
 
@@ -133,75 +135,64 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 ## 5. 新しい供給元の足し方
 
-1. **いちばん手軽な方法（コードを足さない）**: 自分の API から気配を取り出して上の中立のデータ形式の JSON を書くスクリプトを自分の環境で動かし、API を `DATA_SOURCE=quotes QUOTES_FILE=… CALENDAR_FILE=…` で起動する（`api/README.md`「手元で動かす」）。供給元の API の利用条件（本人の利用に限る・加工の禁止など）は自分で確かめる
+1. **いちばん手軽な方法（コードを足さない）**: 自分の API から気配を取り出して上の中立のデータ形式の JSON を書くスクリプトを自分の環境で動かし、API を `DATA_SOURCE=quotes QUOTES_FILE=… CALENDAR_FILE=…` で起動する（`api/README.md`「手元で動かす」）
 2. **API の中に供給元を足す**: 足したい領域の関数（3.1 の表）を持つクラスを書き（取得 → `quotes.parse_quotes` / `quotes.chain_from_quotes` で板に。無いエンドポイントは `Unavailable`）、`settings.DOMAIN_KINDS` のその領域と `sources.PARTS` に名前を足す（領域ごとに選べる。`DATA_SOURCE` の一括の値にも足すときは `settings.DATA_SOURCES`・`LEGACY_DOMAINS`・`sources.BUILDERS` も）。`api/tests/test_sources.py` の組み合わせのテストが新しい値も回す。テストは合成の応答（架空の値）で書き、実際の API は CI で呼ばない。費用・回数の上限（クエリ量・流量制限）はキャッシュと single-flight で守る（`service.ChainService` が参考になる実装）
 3. 板の JSON のデータ形式（バージョン 1）は変えない。新しい項目が要るならバージョンを上げる設計を先にする（`docs/design.md` 7.1）
 
 ## 6. 未確認・残り
 
-- kabu ステーション API の条件の解釈（第三者のプログラムの利用・加工の禁止）。オーナー判断・証券会社への確認（#154）
-- 立花 e 支店 API の先物・オプションの時価の有無（実測は #247。optionchan の取り込み元の差し替えの中で行う）、J-Quants・楽天・IB の規約本文と料金
-- J-Quants の日次の値（清算値・IV）で板を組む「清算値モード」（後段。別 Issue の候補）
+未確認:
+
+- 立花 e 支店 API の先物・オプションの時価の有無（実測は #247。optionchan の取り込み元の差し替えの中で行う）、J-Quants・楽天・IB の料金（1 章の表の「未確認」）
+
+後段（別 Issue の候補・待ち）:
+
+- J-Quants の日次の値（清算値・IV）で板を組む「清算値モード」
 - optionchan 側で取り込み元を差し替えられるようになったとき（optionchan のリポジトリの EPIC）の、契約の照合（固定コミットの更新）・iv30 の定義の差の確認・この文書の更新（#257）。IV・グリーク・ATM の表示・約定が空の板で画面・API・AI が動くことは合成の板で確認済み（#272。2 章の「テスト」）
 - IV 推移の「今」の 1 点を、データ元の IV が無い板で気配から計算し直すか（今は出さない。optionchan の iv30 の定義が決まってから。#257）
-- 前営業日の清算値段から作る板（#415。`docs/design.md` 13.1 の K20 の案 A。JSCC の利用条件・配り方・係数の作り手は K17〜K19 で決定済み、契約は 7.8）
-- 過去データ（IV 推移・日次の値・先物推移・銘柄の推移）の差し替え先: 中立のファイルの形の案と候補の比較は 8 章（#416）。候補の規約の解釈・有料の契約・iv30 の定義・貯める前の過去の扱いは 8.6（`docs/design.md` 13.2 の D19〜D22）
-- optionchan への依頼の案（送っていない）: optionchan の文書（`docs/data.md`・`docs/runbook.md`・`infra/prod/jscc.tf` の注記）の「JSCC のサイト利用案内は無断転用・複製・再配布を禁じている」を、原文の語（「転用、複製、改変または販売等」）に合わせる（7.1 (c)。#413）
+- 過去データ（IV 推移・日次の値・先物推移・銘柄の推移）の差し替え先: 中立のファイルの形の案と候補の比較は 8 章（#416）。有料の契約・iv30 の定義・貯める前の過去の扱いは 8.6（`docs/design.md` 13.2 の D20〜D22）
+
+決まったもの:
+
+- 前営業日の清算値段から作る板（#415 で実装済み。`docs/design.md` 13.1 の K20 の案 A。JSCC の配り方・係数の作り手は K18・K19、契約は 7.7）
 
 ## 7. JSCC の公開データ（#413）
 
-JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元（optionchan の BigQuery）と切り離して simulator が読めるかの調査（Spike。確認日 2026-12-12）。続く #414（JSCC を切り離して読む）・#415（清算値段から前営業日の板）の可否と作りの前提にする。**利用条件の解釈はこの章では決めない**（原文の所在・要旨を集め、判断は 7.7 に回す）。値（ファイルの中身・清算値段・r・g）は書かず、件数・大きさ・列名だけを書く。
+JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元（optionchan の BigQuery）と切り離して simulator が読めるかの調査（Spike。確認日 2026-12-12）。続く #414（JSCC を切り離して読む）・#415（清算値段から前営業日の板）の可否と作りの前提にする。オーナーの決定は 7.6（`docs/design.md` 13.1 の K17〜K20）。値（ファイルの中身・清算値段・r・g）は書かず、件数・大きさ・列名だけを書く。
 
-- 原文の所在の書き方: JSCC のサイトのホスト名は、このリポジトリが書かない取得元の名前の文字列を含む（CLAUDE.md の検査に当たる）ので、ホストを伏せてパスだけを書く。`<JSCC>` = JSCC（株式会社日本証券クリアリング機構）の公式サイト（`www.` で始まるホスト。検索で「日本証券クリアリング機構」と引けば出る）。トップから 清算・決済サービス > 先物・オプション取引 > 取引証拠金 > 新証拠金計算方式（VaR 方式）とは（S2）とたどれ、サイト利用案内（S1）はどのページの下にもリンクがある。`<JSCC ファイル>` = ファイルの掲載先（`jscc-h.` で始まるホスト）で、S2 の「VaR証拠金計算用パラメータファイル掲載先」「銘柄別VaR証拠金額ファイル掲載先」のリンクからたどれる
+- 所在の書き方: JSCC のサイトのホスト名は、このリポジトリが書かない取得元の名前の文字列を含む（CLAUDE.md の検査に当たる）ので、ホストを伏せてパスだけを書く。`<JSCC>` = JSCC（株式会社日本証券クリアリング機構）の公式サイト（`www.` で始まるホスト。検索で「日本証券クリアリング機構」と引けば出る）。トップから 清算・決済サービス > 先物・オプション取引 > 取引証拠金 > 新証拠金計算方式（VaR 方式）とは（S1）とたどれる。`<JSCC ファイル>` = ファイルの掲載先（`jscc-h.` で始まるホスト）で、S1 の「VaR証拠金計算用パラメータファイル掲載先」「銘柄別VaR証拠金額ファイル掲載先」のリンクからたどれる
 - 見たもの（どれも閲覧だけ。ファイルの本体は取得していない。形式は optionchan の取り込みのコードと文書から読んだ）:
 
 | 記号 | 文書 | 所在 |
 |---|---|---|
-| S1 | サイト利用案内（1 著作権・2 免責事項・3 リンクの設定・4 商標・5 その他） | `https://<JSCC>/jscc/jouhou/site_policy.html` |
-| S2 | 新証拠金計算方式（VaR 方式）とは（ソフトウェア・パラメータファイル・各種参考ファイルの案内） | `https://<JSCC>/jscc/seisan/sakimono/shokokin_seido/VaR.html` |
-| S3 | VaR 証拠金計算アプリケーション利用規約（GUI・CLI。2023-01-31 施行） | `https://<JSCC>/jscc/seisan/sakimono/shokokin_seido/u89at3000000i04f-att/VMAriyoukiyaku(GUI).pdf` |
-| S4 | ファイルの掲載先（パラメータファイル・銘柄別 VaR 証拠金額ファイル。一覧と過去分） | `https://<JSCC ファイル>/jscc/listed-derivatives/weekday/index.html`・`…/weekday/archive.html`・`…/im/index.html`・`…/im/archive.html` |
-| S5 | お知らせ「VaR 方式導入に伴う本番並行稼働を開始します」（2023-07-14） | `https://<JSCC>/jscc/information/news/20230714-01.html` |
-| S6 | robots.txt | `https://<JSCC>/robots.txt`（`Disallow:` が空）。`https://<JSCC ファイル>/robots.txt` は 403（中身なし） |
-| S7 | GUI アプリケーション仕様書 v4.0（入出力ファイルのレイアウト） | `https://<JSCC>/jscc/seisan/sakimono/shokokin_seido/u89at3000000i04f-att/GUIsiyousyo_v4.0.pdf` |
+| S1 | 新証拠金計算方式（VaR 方式）とは（ソフトウェア・パラメータファイル・各種参考ファイルの案内） | `https://<JSCC>/jscc/seisan/sakimono/shokokin_seido/VaR.html` |
+| S2 | ファイルの掲載先（パラメータファイル・銘柄別 VaR 証拠金額ファイル。一覧と過去分） | `https://<JSCC ファイル>/jscc/listed-derivatives/weekday/index.html`・`…/weekday/archive.html`・`…/im/index.html`・`…/im/archive.html` |
+| S3 | お知らせ「VaR 方式導入に伴う本番並行稼働を開始します」（2023-07-14） | `https://<JSCC>/jscc/information/news/20230714-01.html` |
+| S4 | GUI アプリケーション仕様書 v4.0（入出力ファイルのレイアウト） | `https://<JSCC>/jscc/seisan/sakimono/shokokin_seido/u89at3000000i04f-att/GUIsiyousyo_v4.0.pdf` |
 
-### 7.1 Q1 利用条件
+### 7.1 Q1 取得の方法と形式
 
-| 観点 | 区分 | 原文の所在（確認日 2026-12-12） | 要旨 |
-|---|---|---|---|
-| (a) 個人の利用と商用の利用 | 解釈が要る | S1「1 著作権」、S3 第 3 条・第 10 条 | S1 はサイトの個々の情報とサイト全体を著作権の対象とし、「内容の全部または一部」を JSCC に無断で「転用、複製、改変または販売等」できないとする。個人の利用・商用の利用を分けた記述は無い（販売は無断ではできない側に明記）。S3 はアプリ（VMA）の規約で、利用目的を「当社における清算・決済に関連して VaR 証拠金額等の計算を行うこと」とし（第 3 条 1 項）、利用者は VMA を「自社の業務又は第 6 条に規定する顧客への VMA 製品等の提供のために利用する」（同 5 項）、無償（第 10 条）。S3 の契約が成り立つのは VMA を JSCC のサイトからダウンロードしたとき（第 4 条）で、パラメータファイルだけを取る人に S3 が及ぶかは書かれていない。パラメータファイルそのものの利用の範囲は S1〜S3・S4 のどこにも書かれていない |
-| (b) 自動の取得（スクリプト・頻度・作法） | 明記なし | S1・S4・S6 | 自動の取得・頻度・アクセスの作法を定めた記述は無い。S4 の一覧のページに注意書きは無い。`<JSCC>` の robots.txt は全部を許し、`<JSCC ファイル>` の robots.txt は 403。User-Agent の無い取得に 403 を返すことがある（optionchan の取り込みの観察）。S1「5 その他」に、障害・保守で情報の提供を一時止めることがあるとある |
-| (c) 再配布（API の応答としてブラウザに返す・公開リポジトリ・fixture・AI への入力） | 解釈が要る | S1「1 著作権」、S3 第 3 条 4〜5 項・第 8 条 (7) | S1 の「無断で転用、複製、改変または販売等を行うことはできません」が、サイトから取得するデータのファイル（S4）の中身にどこまで及ぶか・どの形が「転用」「複製」に当たるかは書かれていない。「再配布」という語は S1 に無い（optionchan の文書（`docs/data.md`・`docs/runbook.md`・`infra/prod/jscc.tf` の注記）が「再配布を禁じる」と要約しているのは、原文では「転用、複製、改変または販売等」。このリポジトリの ADR-0014 は「値は書かない（JSCC のサイト利用案内）」とだけ書いている）。S3 は VMA と付随文書（仕様書・マニュアル）の第三者への提供と改変を禁じる（S3 第 6 条の顧客への VMA 製品等の提供を除く）。S3 は VMA をダウンロードした利用者との契約（第 4 条）で、仕様書だけを読む人・仕様書の項目名を写すことに及ぶかは解釈が要る（J3。この章は仕様書の文面を写さず、項目名と optionchan のパーサーの読み方だけを書いた） |
-| (d) 加工した値（r・g・前営業日の板・証拠金の額）の表示と配布 | 解釈が要る | S1「1 著作権」、S2 | S1 は「改変」も無断ではできない側に並べる。ファイルから計算した値（当てはめた r・g、清算値段から組んだ板、証拠金の額）が「改変」「転用」に当たるかは書かれていない。S2 は、パラメータファイルを VMA に読ませて証拠金を計算する使い方と、銘柄別 VaR 証拠金額ファイル（1 枚あたりの額）を「日々公開」することを案内している（計算に使うこと自体は案内の目的。計算した値を他人に見せる・配ることの扱いは書かれていない） |
-| (e) 出典の表示の要否 | 明記なし（出典）/ 明記あり（リンク） | S1「3 リンクの設定について」 | 出典の表示の要否・書き方は書かれていない。**リンク**は、設定する前に問い合わせフォームでリンク元の URL 等を知らせること、JSCC の作成したコンテンツであることが不明確になるリンク（フレームリンクなど）は断る、と明記。画面・README・文書から JSCC のページへリンクを張る形がこの「リンクの設定」に当たるかは解釈が要る（J5。この章の所在はホストを伏せたパスで、リンクにしていない） |
-| (f) 免責・変更の通知 | 明記あり | S1「2 免責事項」「5 その他」、S3 第 9・11・12 条、S2 の【重要なお知らせ】 | S1: 掲載の情報の正確性に万全を期すが、利用者が情報を用いて行う一切の行為に責任を負わない。内容は予告なしに変更・削除することがあり、提供を一時止めることがある。S3: VMA の変更・停止は原則として事前にサイト等で通知、規約の変更は利用者の承諾なしにでき、重大な悪影響があるときは効力発生日の 7 日前までに通知。計算結果の正確性を保証しない。S2: 2027-04・2027-08 に稼働予定の変更（パラメータファイルのサンプル・VMA の v5.0）を掲載（ファイルの形が変わりうる。中身は未確認） |
+**取得**（S1・S2・optionchan の `apps/ingest/src/optionchan_ingest/jscc_sync.py`・`settings.py`）:
 
-- **配り方の違い**（このリポジトリを clone した人が各自で取得する形 / ある人の本番が取得して配る形）: S1〜S6 に、取得した人と見る人が違う場合を分けた記述は無い（**解釈が要る**）。違いが効きうる所は (c)（API の応答として利用者のブラウザに返す = 本番を他人が見るなら第三者に見せる形）と (d)（加工した値の表示）。今のオーナーの本番は、利用者 = 取得の主体の本人だけ（IAP）という観察まで
-- 問い合わせ: S1 の窓口（問い合わせフォーム）は `<JSCC>` の「お問い合わせ」。解釈を JSCC に問い合わせるかもオーナー判断（7.7 の J7）
-
-### 7.2 Q2 取得の方法と形式
-
-**取得**（S2・S4・optionchan の `apps/ingest/src/optionchan_ingest/jscc_sync.py`・`settings.py`）:
-
-- 認証なしの HTTPS。一覧のページ（S4 の 4 つ）から `<a href="ファイル名">` をたどる（ファイルの URL = 一覧のページと同じディレクトリ + ファイル名）。optionchan はリダイレクトをたどらず、User-Agent を付けている
+- 認証なしの HTTPS。一覧のページ（S2 の 4 つ）から `<a href="ファイル名">` をたどる（ファイルの URL = 一覧のページと同じディレクトリ + ファイル名）。optionchan はリダイレクトをたどらず、User-Agent を付けている
 - ファイル名: `BPF_IDX_YYYYMMDD_HHMM.zip`（指数の先物・OP の銘柄ごとのシナリオの値。zip の中に CSV が 1 つ）・`VaRParameter_YYYYMMDD_HHMM.csv`（VPF。信頼水準・ストレスの本数・相殺の係数）・`All-Instruments-VaR_YYYYMMDD_1600.csv`（銘柄別 VaR 証拠金額。1 枚の売り・買い。`im` の一覧）。ほかに商品カテゴリごとの BPF（`BPF_JGB`・`BPF_COM`・`BPF_SPE`・`BPF_SSO`・`BPF_ODEX`）・`APF`（割増額）・`SPF`（1700）がある（simulator は使わない）
 - 版（`HHMM`）: `1100` と `1600` の 2 つ（2026-12-07〜11 の一覧）。今 simulator が読むのは optionchan と同じ `1600`（清算値段の確定後）だけ。`1100` の中身の違いは未確認（この Spike では使わない）
-- 形式: CSV（UTF-8。先頭の BOM はあってもよい。改行は CRLF の想定で、optionchan は改行の種類によらず読む）。BPF の CSV はレコードの種類ごとのブロックで、各ブロックの前に `#` の見出し行: レコード 0 `DATE`（Record ID, Record Name, Date, File Type = `S`）→ 1 `INSTRUMENT`（Instrument Code, Product Group Code, Product Code, Contract Type, Put/Call Type, Contract Period Code, Underlying Period Code, Strike Price, Contract Size, Aggregation Group, Calculation Method Flag）→ 2 `PRICE`（Instrument Code, Price）→ 3 `HSPL`（Instrument Code, Scenario ID, Scenario Type, Unit PnL。銘柄 × シナリオの 1 行）→ 6 `SFR` → 7 `ASPL`。VPF はレコード 0（Level, Aggregation Group, Confidence Level, Stress Scenario Number。2024-06-07 までは Level・Aggregation Group の無い 4 列）・1 `HSRATIO`・2 `ASRATIO`。銘柄別 VaR 証拠金額は見出し 1 行の CSV（Instrument Code, Product Group Code, Margin for 1 Short, Margin for 1 Long ほか）。レイアウトの正は S7 と別紙（S2 からたどれる）
-- **公開の時刻**（S4 の最終更新時刻。2026-12-07〜11 の 5 日）: 1600 版の VPF 15:30 ごろ、`BPF_IDX` 16:04〜16:09 ごろ、銘柄別 VaR 証拠金額 16:06〜16:10 ごろ（1100 版は 11:00〜11:19 ごろ）。optionchan は 18:30 JST に取り込む（ADR-0013 の「平日 17:00〜18:30 は前の営業日の JSCC」はこの取り込みの時刻による）
-- **更新の頻度**: 営業日ごと（S4 の一覧に 5 営業日が並び、`archive.html` に過去分が移る。S2 は銘柄別 VaR 証拠金額ファイルを「日々公開」とする）。S5 は、VaR 方式の本番稼働（2023-11-06）の前の 2023-08-14 から本番稼働の前営業日まで、本番並行稼働として BPF・VPF を日々公開するとしたお知らせで、その間のファイルは参考ファイル（S5 の注 2）。祝日取引の実施日の扱いは未確認（S2・S5 の本文には見当たらない。確かめるには S5 の別紙・祝日取引の日の S4 の一覧を見る）
-- **過去分の保持の期間**: `weekday/archive.html`（約 1.6 MB）のファイル名を数えると、1600 版の `BPF_IDX` は 2023-07-31 から 2026-12-04 まで 817 本並ぶ（2026-12-12。それより新しい日は `index.html` の側）。2023-11-06 より前の分は本番並行稼働の参考ファイル（S5）。消す期限の記述は無い。当て直しの遡り 10 営業日（ADR-0014）・#394 の過去分 126 営業日は、この保持の範囲に入る。ただし JSCC が過去分をいつまで置くかは書かれていない（未確認）
-- **1 日の大きさ**: `BPF_IDX` の zip は 107〜116 MB（1600 版。S4 の 5 日。optionchan の取り込みの記録の中央値 約 120 MB）、展開すると 800 MB を超える（optionchan のコードの注記。指数の全商品を含む）。うち日経225（Product Group Code `NK225`）は 1 日 約 12,100 銘柄 × 1,422 シナリオ（H 1,250・S 172。2026-11-17〜12-11 の optionchan の取り込みの記録の中央値）。商品の内訳（2026-12-11 の件数）: 月次の OP `NK225E` 9,422 行・27 限月、週次 `NK225W*` 1,242 行、`NK225C*` 596 行、先物 `NK225F` 19・`NK225MF` 16・`NK225MCF` 4 限月。BigQuery の `jscc_var_scenario` は 1 日 約 131 MiB、optionchan の取り込みの gzip の NDJSON は 約 31 MB。VPF は 約 2.7 KB、銘柄別 VaR 証拠金額は 2.2〜2.6 MB（全商品）
+- 形式: CSV（UTF-8。先頭の BOM はあってもよい。改行は CRLF の想定で、optionchan は改行の種類によらず読む）。BPF の CSV はレコードの種類ごとのブロックで、各ブロックの前に `#` の見出し行: レコード 0 `DATE`（Record ID, Record Name, Date, File Type = `S`）→ 1 `INSTRUMENT`（Instrument Code, Product Group Code, Product Code, Contract Type, Put/Call Type, Contract Period Code, Underlying Period Code, Strike Price, Contract Size, Aggregation Group, Calculation Method Flag）→ 2 `PRICE`（Instrument Code, Price）→ 3 `HSPL`（Instrument Code, Scenario ID, Scenario Type, Unit PnL。銘柄 × シナリオの 1 行）→ 6 `SFR` → 7 `ASPL`。VPF はレコード 0（Level, Aggregation Group, Confidence Level, Stress Scenario Number。2024-06-07 までは Level・Aggregation Group の無い 4 列）・1 `HSRATIO`・2 `ASRATIO`。銘柄別 VaR 証拠金額は見出し 1 行の CSV（Instrument Code, Product Group Code, Margin for 1 Short, Margin for 1 Long ほか）。レイアウトの正は S4 と別紙（S1 からたどれる）
+- **公開の時刻**（S2 の最終更新時刻。2026-12-07〜11 の 5 日）: 1600 版の VPF 15:30 ごろ、`BPF_IDX` 16:04〜16:09 ごろ、銘柄別 VaR 証拠金額 16:06〜16:10 ごろ（1100 版は 11:00〜11:19 ごろ）。optionchan は 18:30 JST に取り込む（ADR-0013 の「平日 17:00〜18:30 は前の営業日の JSCC」はこの取り込みの時刻による）
+- **更新の頻度**: 営業日ごと（S2 の一覧に 5 営業日が並び、`archive.html` に過去分が移る。S1 は銘柄別 VaR 証拠金額ファイルを「日々公開」とする）。S3 は、VaR 方式の本番稼働（2023-11-06）の前の 2023-08-14 から本番稼働の前営業日まで、本番並行稼働として BPF・VPF を日々公開するとしたお知らせで、その間のファイルは参考ファイル（S3 の注 2）。祝日取引の実施日の扱いは未確認（S1・S3 の本文には見当たらない。確かめるには S3 の別紙・祝日取引の日の S2 の一覧を見る）
+- **過去分の保持の期間**: `weekday/archive.html`（約 1.6 MB）のファイル名を数えると、1600 版の `BPF_IDX` は 2023-07-31 から 2026-12-04 まで 817 本並ぶ（2026-12-12。それより新しい日は `index.html` の側）。2023-11-06 より前の分は本番並行稼働の参考ファイル（S3）。消す期限の記述は無い。当て直しの遡り 10 営業日（ADR-0014）・#394 の過去分 126 営業日は、この保持の範囲に入る。ただし JSCC が過去分をいつまで置くかは書かれていない（未確認）
+- **1 日の大きさ**: `BPF_IDX` の zip は 107〜116 MB（1600 版。S2 の 5 日。optionchan の取り込みの記録の中央値 約 120 MB）、展開すると 800 MB を超える（optionchan のコードの注記。指数の全商品を含む）。うち日経225（Product Group Code `NK225`）は 1 日 約 12,100 銘柄 × 1,422 シナリオ（H 1,250・S 172。2026-11-17〜12-11 の optionchan の取り込みの記録の中央値）。商品の内訳（2026-12-11 の件数）: 月次の OP `NK225E` 9,422 行・27 限月、週次 `NK225W*` 1,242 行、`NK225C*` 596 行、先物 `NK225F` 19・`NK225MF` 16・`NK225MCF` 4 限月。BigQuery の `jscc_var_scenario` は 1 日 約 131 MiB、optionchan の取り込みの gzip の NDJSON は 約 31 MB。VPF は 約 2.7 KB、銘柄別 VaR 証拠金額は 2.2〜2.6 MB（全商品）
 - **#415 のための範囲**: 1600 版の BPF には、日経225 の月次の OP の全行使価格（C・P。27 限月）と先物 3 商品（ラージ・ミニ・マイクロ）の清算値段（PRICE の Price。2026-12-11 は日経225 の全行で欠け 0）が載る。板に要る項目のうち、行使価格（Strike Price）・限月（Contract Period Code = `YYYYMM`）・C/P はそろう。**満期（取引最終日・SQ 日）はファイルに無い**（取引カレンダーと規則から求める。optionchan の当てはめも同じ）。**気配（bid / ask）・日経平均・約定・IV は無い**。週次の OP は `YYYYMMn` の 7 桁で別商品
 - 取得の回数と JSCC への負荷: 1 日 1 回なら `BPF_IDX` の zip 1 本（約 115 MB）+ CSV 2 本 + 一覧 1〜4 ページ
 
-**contract.py の JSCC の 5 表の列と公開ファイルの対応**（`api/src/simulator_api/contract.py` の JSCC の Relation は 7 つ（同じ表を読む Relation がある）で宣言は 38 列、表 × 列で重複を除くと次の 31 行。取り込みの 4 表は公開ファイルの項目、係数の表は 7.4 の入力の記号）:
+**contract.py の JSCC の 5 表の列と公開ファイルの対応**（`api/src/simulator_api/contract.py` の JSCC の Relation は 7 つ（同じ表を読む Relation がある）で宣言は 38 列、表 × 列で重複を除くと次の 31 行。取り込みの 4 表は公開ファイルの項目、係数の表は 7.3 の入力の記号）:
 
 | 表 | 列 | 公開ファイルの項目 / 作り方 |
 |---|---|---|
 | `jscc_ingest_runs` | `business_date` | ファイル名の `YYYYMMDD`（BPF の DATE レコードの Date と一致を確かめる） |
 | `jscc_ingest_runs` | `jscc_run_id` | 公開ファイルに無い（取り込みの実行が付ける ID） |
 | `jscc_ingest_runs` | `status` | 公開ファイルに無い（取り込みの結果 `succeeded` / `failed`） |
-| `jscc_ingest_runs` | `finished_at` | 公開ファイルに無い（取り込みの終わりの時刻。近いものは S4 の最終更新時刻） |
+| `jscc_ingest_runs` | `finished_at` | 公開ファイルに無い（取り込みの終わりの時刻。近いものは S2 の最終更新時刻） |
 | `jscc_var_scenario_set` | `jscc_run_id` | 公開ファイルに無い |
 | `jscc_var_scenario_set` | `scenarios`（`scenario_id`・`scenario_type`） | BPF のレコード 3 HSPL の Scenario ID・Scenario Type（最初の銘柄の並び。全銘柄で同じ並び） |
 | `jscc_var_parameter` | `jscc_run_id` | 公開ファイルに無い |
@@ -230,20 +221,20 @@ JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元�
 | `jscc_var_scenario_factor` | `check_median_rel` | `g` の入力 + I5・I6（基準の状態で当て直した 1 枚の売りの ES と銘柄別 VaR 証拠金額の相対誤差の中央値） |
 | `jscc_var_scenario_factor` | `check_p90_rel` | 同じ（90 パーセンタイル） |
 
-### 7.3 Q3 置き場と費用
+### 7.2 Q2 置き場と費用
 
-| 候補 | 取得の回数と JSCC への負荷 | Cloud Run のメモリ・冷えたとき | 月額の目安 | Terraform の差分 | Q1 の観点との関係 |
+| 候補 | 取得の回数と JSCC への負荷 | Cloud Run のメモリ・冷えたとき | 月額の目安 | Terraform の差分 | 取得・加工の主体 |
 |---|---|---|---|---|---|
-| (a) API が要求のときに取得してメモリに持つ | インスタンスが冷えるたび・日が替わるたびに `BPF_IDX`（約 115 MB）を取得（最大 2 インスタンス × 起動の回数。1 日に数回〜十数回） | 今の 512 MiB・1 vCPU・要求 60 秒・`cpu_idle`（要求の外は CPU を絞る）では、115 MB の取得 + 800 MB 超の CSV を順に読む + 当てはめ（7.4）が 1 要求に収まらない（optionchan の取り込みは 1 日分で 約 3 分。中央値）。メモリ・CPU の増量と背景の処理が要る | Cloud Run の増量分（メモリ 1〜2 GiB・常時 CPU なら月 数千円の桁。目安） | `infra/prod` の Cloud Run の資源の変更（小〜中） | 観点 (b): 取得の回数が利用の回数に比例して増える。観点 (c): 本番が取得して API でブラウザに返す形 |
-| (b) 定期のジョブが取得して中立の形（7.5）で GCS に置き、API が読む | 1 営業日 1 回（zip 1 本 + CSV 2 本 + 一覧）。optionchan と同じ回数 | API は 1 限月 約 3〜4 MB の小さいファイルを読むだけ（今の BigQuery のクエリの結果と同じ大きさ）。冷えたときは GCS の読み 1〜数回 | Cloud Run ジョブ（1 vCPU・2 GiB × 約 5 分 / 日）+ Scheduler 1 本 + GCS（gzip で 1 日 約 30 MB、1 年で 約 8 GB）で、月 1 ドル前後（目安。無料枠しだいでそれ以下） | `infra/prod` にジョブ・Scheduler・バケット・SA の権限（中〜大。今の simulator には定期のジョブが無い） | 観点 (b): 1 日 1 回。観点 (c)(d): 本番が取得・加工して保存し、API でブラウザに返す形 |
-| (c) 利用者が自分で取得したファイルを中立の形で置き、API が読む（`quotes` と同じ考え方） | 利用者ごとに、自分で取得する回数（手・自分のスクリプト） | API はローカルのファイルを読むだけ（`QUOTES_FILE` と同じ扱い。メモリは (b) と同じ） | 0 円（利用者の手元） | なし（環境変数 `DATA_SOURCE_JSCC=file`・`JSCC_DIR` などを足すだけ） | 取得・変換の主体 = 利用者本人。配り方は「clone した人が各自で取得する形」。変換のスクリプト（原ファイル → 中立の形・当てはめ）をこのリポジトリに置くかは観点 (c)(d) の判断（J3・J4） |
+| (a) API が要求のときに取得してメモリに持つ | インスタンスが冷えるたび・日が替わるたびに `BPF_IDX`（約 115 MB）を取得（最大 2 インスタンス × 起動の回数。1 日に数回〜十数回） | 今の 512 MiB・1 vCPU・要求 60 秒・`cpu_idle`（要求の外は CPU を絞る）では、115 MB の取得 + 800 MB 超の CSV を順に読む + 当てはめ（7.3）が 1 要求に収まらない（optionchan の取り込みは 1 日分で 約 3 分。中央値）。メモリ・CPU の増量と背景の処理が要る | Cloud Run の増量分（メモリ 1〜2 GiB・常時 CPU なら月 数千円の桁。目安） | `infra/prod` の Cloud Run の資源の変更（小〜中） | 本番の API が取得して、ブラウザに返す。取得の回数が利用の回数に比例して増える |
+| (b) 定期のジョブが取得して中立の形（7.4）で GCS に置き、API が読む | 1 営業日 1 回（zip 1 本 + CSV 2 本 + 一覧）。optionchan と同じ回数 | API は 1 限月 約 3〜4 MB の小さいファイルを読むだけ（今の BigQuery のクエリの結果と同じ大きさ）。冷えたときは GCS の読み 1〜数回 | Cloud Run ジョブ（1 vCPU・2 GiB × 約 5 分 / 日）+ Scheduler 1 本 + GCS（gzip で 1 日 約 30 MB、1 年で 約 8 GB）で、月 1 ドル前後（目安。無料枠しだいでそれ以下） | `infra/prod` にジョブ・Scheduler・バケット・SA の権限（中〜大。今の simulator には定期のジョブが無い） | 本番のジョブが 1 日 1 回取得・加工して保存し、API がブラウザに返す |
+| (c) 利用者が自分で取得したファイルを中立の形で置き、API が読む（`quotes` と同じ考え方） | 利用者ごとに、自分で取得する回数（手・自分のスクリプト） | API はローカルのファイルを読むだけ（`QUOTES_FILE` と同じ扱い。メモリは (b) と同じ） | 0 円（利用者の手元） | なし（環境変数 `DATA_SOURCE_JSCC=file`・`JSCC_DIR` などを足すだけ） | 利用者本人（clone した人が各自で取得・変換する）。変換のスクリプト（原ファイル → 中立の形・当てはめ）が要る |
 | (d) 今の optionchan の BigQuery のまま（今の `bigquery`） | optionchan の取り込みが 1 営業日 1 回 | 今のまま（限月ごとに 1 回のクエリ。スキャンは 1 日のパーティション 約 131 MiB、結果は 1 限月 約 3〜4 MB） | 今のまま（D8 の共有の上限の中） | なし | 取得・加工は optionchan（オーナーの環境）。optionchan の無い利用者は使えない（今の `no_source`） |
 | （参考）ブラウザが JSCC から直接取得 | 利用者の閲覧ごと | — | — | — | 115 MB の zip をブラウザで展開する・クロスオリジンの取得（CORS の許可は未確認）で現実的でない。比較から外す |
 
-- 観察: (a) は今の Cloud Run の形に合わず、JSCC への取得の回数も読めない。(b) と (c) は同じ中立の形（7.5）を API が読む点で同じ作りにでき、違いは「誰が取得・変換するか」（本番のジョブか利用者か）だけ。(d) はオーナーの本番の今の経路で、#414 の後も既定のまま残せる
-- どれを採るか・費用とインフラを増やすか（(b) のジョブとバケット）はオーナー判断（7.7 の J8）
+- 観察: (a) は今の Cloud Run の形に合わず、JSCC への取得の回数も読めない。(b) と (c) は同じ中立の形（7.4）を API が読む点で同じ作りにでき、違いは「誰が取得・変換するか」（本番のジョブか利用者か）だけ。(d) はオーナーの本番の今の経路で、#414 の後も既定のまま残せる
+- どれを採るか・費用とインフラを増やすか（(b) のジョブとバケット）はオーナー判断（7.6 の J2）
 
-### 7.4 Q4 r・g を simulator 側で作れるか
+### 7.3 Q3 r・g を simulator 側で作れるか
 
 当てはめの手順は optionchan の `docs/data.md`「JSCC のシナリオの r・g の当てはめ（#168）」と `apps/ingest/src/optionchan_ingest/jscc_factor.py`（純 Python・numpy なし）。#383 の手順を毎日の形にしたもの。入力:
 
@@ -268,18 +259,18 @@ JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元�
   - 結果: **当てはめ 0.37〜0.50 秒 / 限月**（CPU。プロファイルでは IV の逆算と Black-76 が 3 分の 2）。BPF を読んで質の基準を作る分は別に 0.24〜0.33 秒。1 日の全限月（月次 27・週次・先物だけの行で 約 35 行。週次と遠い限月は OP が少ない）では 10〜20 秒の見積もり（未測。限月の数 × 上の値の上限）
   - ADR-0014「選ばなかった案」の「純 Python で 1 限月 2.5〜10 秒」は #383 の Spike の実装での計測で、今の optionchan の実装（#168）ではこの 1/5〜1/20。Cloud Run（1 vCPU・1 ワーカー）で要求の中でやれば、その間ほかの要求が止まることは変わらない
   - ブラウザ（参考）: 1 限月ぶんの IV の逆算（約 8.8 万点。当てはめの支配的な部分）を今の `model/iv.ts` の `impliedVol` で Node 24.22 で 0.24 秒（CPU）。ただしブラウザで当てはめると、限月あたり OP 300 本前後 × 1,422 本の値（1 限月 約 3〜4 MB）を毎日読むことになり（ADR-0014 の「選ばなかった案」と同じ）、応答が今の r・g（限月 約 80 KB）の数十倍になる
-  - numpy: simulator は numpy に依存していない（依存の追加はオーナー判断。7.7 の J9）ので測っていない
-- **置き場の案**: (1) 中立の形に変換するスクリプト / ジョブの中で当てはめる（7.3 の (b)(c)。1 日 1 回 10〜20 秒で、API は結果を読むだけ = 今の `/api/jscc_factors` の作りのまま）、(2) API の中（冷えたときに 1 回。要求を止めるので背景のスレッド + キャッシュが要る。勧めない）、(3) ブラウザ（応答が大きい。勧めない）。観察としては (1) が今の作り（optionchan が作って API が返すだけ）にいちばん近い
+  - numpy: simulator は numpy に依存していない（依存の追加はオーナー判断。7.6 の J3）ので測っていない
+- **置き場の案**: (1) 中立の形に変換するスクリプト / ジョブの中で当てはめる（7.2 の (b)(c)。1 日 1 回 10〜20 秒で、API は結果を読むだけ = 今の `/api/jscc_factors` の作りのまま）、(2) API の中（冷えたときに 1 回。要求を止めるので背景のスレッド + キャッシュが要る。勧めない）、(3) ブラウザ（応答が大きい。勧めない）。観察としては (1) が今の作り（optionchan が作って API が返すだけ）にいちばん近い
 - **照らす検証の方法**: 同じ営業日について、simulator 側で作った行と optionchan の `jscc_var_scenario_factor` を (product_code, contract_period_code) ごとに比べる: `r` は全要素の最大の絶対差（同じ式なので浮動小数の誤差の範囲）、`g` は節点ごとの差の分位、`forward`・`check_*` の差、行の有無（g が空の限月・行なしの限月の一致）。値は貼らず件数と誤差の分位だけを記録する。BigQuery は `business_date = @d` の 1 日 約 6 MB（最小課金 10 MiB）。さらに今の画面の当て直し（`model/jsccRefit.ts`）を両方の r・g で流し、ES の差を合成のポジションで見る（`tests/model/jsccRefit.test.ts` の種つき乱数のポジションと同じ作り）
 
-### 7.5 Q5 中立のファイルの形の案
+### 7.4 Q4 中立のファイルの形の案
 
-**位置づけ（#414・K18）: 利用者が自分でアダプタ（`sources.PARTS` の `jscc` の部品）を書くときの入力の形の例（simulator は読まない）**。simulator は JSCC の `file` のアダプタを作らず、JSCC は BigQuery の表（7.8 の契約）から読む。下の表は #413 の調査の記録として残す。
+**位置づけ（#414・K18）: 利用者が自分でアダプタ（`sources.PARTS` の `jscc` の部品）を書くときの入力の形の例（simulator は読まない）**。simulator は JSCC の `file` のアダプタを作らず、JSCC は BigQuery の表（7.7 の契約）から読む。下の表は #413 の調査の記録として残す。
 
 | 方式 | 良い所 | 悪い所 |
 |---|---|---|
-| JSCC の原ファイルをそのまま読む（API が `BPF_IDX` の zip・VPF・銘柄別 VaR 証拠金額を読む） | 利用者は落としたファイルを置くだけ（変換の手間が無い）。手を加えない形で持てる | API が 115 MB の zip と 800 MB 超の CSV を読み、当てはめ（7.4）もする（7.3 の (a) と同じ重さ）。JSCC のレイアウトの変更（2027-04・2027-08 の予定。S2）が API に直接効く。日経225 以外の指数の行も読み飛ばす |
-| 中立の JSON に書き出したものを読む（変換のスクリプト / ジョブが原ファイルから日経225 の月次 OP・先物だけを抜き、当てはめも済ませる） | API は今の BigQuery の読みと同じ大きさ（1 限月 約 3〜4 MB）を読むだけで、今の応答の形をそのまま作れる。JSCC のレイアウトの変更は変換の側だけで吸収できる。合成の fixture で API のテストが書ける | 変換のスクリプトが要る（取得・展開・当てはめ。7.4 の (1)）。手を加えた形を持つことになる（Q1 (d) の解釈が要る） |
+| JSCC の原ファイルをそのまま読む（API が `BPF_IDX` の zip・VPF・銘柄別 VaR 証拠金額を読む） | 利用者は落としたファイルを置くだけ（変換の手間が無い）。手を加えない形で持てる | API が 115 MB の zip と 800 MB 超の CSV を読み、当てはめ（7.3）もする（7.2 の (a) と同じ重さ）。JSCC のレイアウトの変更（2027-04・2027-08 の予定。S1）が API に直接効く。日経225 以外の指数の行も読み飛ばす |
+| 中立の JSON に書き出したものを読む（変換のスクリプト / ジョブが原ファイルから日経225 の月次 OP・先物だけを抜き、当てはめも済ませる） | API は今の BigQuery の読みと同じ大きさ（1 限月 約 3〜4 MB）を読むだけで、今の応答の形をそのまま作れる。JSCC のレイアウトの変更は変換の側だけで吸収できる。合成の fixture で API のテストが書ける | 変換のスクリプトが要る（取得・展開・当てはめ。7.3 の (1)） |
 
 案（中立の JSON。形式のバージョン `jscc_version: 1`。1 営業日 = 1 ディレクトリ `<JSCC_DIR>/<YYYY-MM-DD>/`、その中に日の値 `day.json` と限月ごとの `NK225-<YYYYMM>.json`。限月で分けるのは、今の API が限月ごとに読みキャッシュする（1 件 約 4 MB）のと同じ単位にするため。遡り（10 営業日）は前の日のディレクトリの `day.json` を読む）:
 
@@ -337,33 +328,27 @@ JSCC の VaR 証拠金の計算に使う公開ファイルを、板の供給元�
 | 同 | 遡りの判定（`pick_factor_date`） | 基準日から前の営業日のディレクトリを新しい順に 10 日まで（今の取り込みの記録 = ディレクトリの有無、質 = `factors.rows[].check_median_rel`） |
 | 同 | `reason`（unavailable） | `not_ready`・`no_recent`（10 日のどれも使えない）・`no_source`（`factors` が無い日しか無いときも） |
 
-### 7.6 Q6 #414・#415 に渡す結論
+### 7.5 Q5 #414・#415 に渡す結論
 
 決定（`docs/design.md` 13.1 の K17〜K20、2026-12-12）を受けた今の状態:
 
-- **#414（JSCC を板の供給元と切り離して読む）: 済み**。JSCC の領域は BigQuery 前提（K18）で、板が `file`・`quotes` でも `DATA_SOURCE_JSCC=bigquery` で全領域 `bigquery` と同じ応答になることをテストで固めた（`api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`、`tests/ui/jsccBoardSources.test.ts`）。JSCC の `file`（`JSCC_DIR`）のアダプタは作らない。JSCC の表を自分で用意する人向けの契約は 7.8、r・g は optionchan のまま（K19）
-- **#415（清算値段から前営業日の板）: 済み**（K20 の案 A。清算値段を bid = ask に入れ、清算値の板だけ使える板の判定を変える。板の供給元が無い・板が取れないときのフォールバックだけで、画面に「前営業日の清算値」と出す）。API は `GET /api/settlement_chain`（2 章の「清算値の板」・7.8）、画面は 2 章の「画面」。前営業日の 1600 版で値が固定になること（1600 版の公開（16:10 ごろ）か取り込みの後から、次の営業日の同じ時刻まで同じ板）は理由の 1 行「次の公開（営業日の 16 時過ぎ）まで値は変わらない」で示す。今の必要証拠金の JSCC の基準日は清算値段の日にそろえた
+- **#414（JSCC を板の供給元と切り離して読む）: 済み**。JSCC の領域は BigQuery 前提（K18）で、板が `file`・`quotes` でも `DATA_SOURCE_JSCC=bigquery` で全領域 `bigquery` と同じ応答になることをテストで固めた（`api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`、`tests/ui/jsccBoardSources.test.ts`）。JSCC の `file`（`JSCC_DIR`）のアダプタは作らない。JSCC の表を自分で用意する人向けの契約は 7.7、r・g は optionchan のまま（K19）
+- **#415（清算値段から前営業日の板）: 済み**（K20 の案 A。清算値段を bid = ask に入れ、清算値の板だけ使える板の判定を変える。板の供給元が無い・板が取れないときのフォールバックだけで、画面に「前営業日の清算値」と出す）。API は `GET /api/settlement_chain`（2 章の「清算値の板」・7.7）、画面は 2 章の「画面」。前営業日の 1600 版で値が固定になること（1600 版の公開（16:10 ごろ）か取り込みの後から、次の営業日の同じ時刻まで同じ板）は理由の 1 行「次の公開（営業日の 16 時過ぎ）まで値は変わらない」で示す。今の必要証拠金の JSCC の基準日は清算値段の日にそろえた
 
-### 7.7 オーナー判断が要るもの
+### 7.6 オーナー判断が要るもの
 
-**決定: `docs/design.md` 13.1 の K17〜K20（2026-12-12。J1〜J4・J7 → K17 フル活用（J5 は出典の名前の表示を今のまま、リンクは決定に含めない）、J6・J8 → K18 BigQuery 前提、J9 → K19 optionchan のまま、J10 → K20 案 A）**。下の表は判断の前の記録として残す。
+**決定: `docs/design.md` 13.1 の K17〜K20（2026-12-12。K17 = JSCC の公開データを画面・加工した値・AI への入力に使う作り、J1・J2 → K18 BigQuery 前提、J3 → K19 optionchan のまま、J4 → K20 案 A）**。下の表は判断の前の記録として残す。
 
-7.1 の「明記なし」「解釈が要る」の行はすべてここに載せた（判断の前は `docs/design.md` 13.2 の D15〜D18 に行で。J1〜J5・J7 = D15、J6・J8 = D16、J9 = D17、J10 = D18）。Spike は決めない。
+判断の前は `docs/design.md` 13.2 の D16〜D18 に行で載せた（J1・J2 = D16、J3 = D17、J4 = D18）。Spike は決めない。
 
-| # | 論点 | 7.1 の行 | 選択肢 | Spike の観察 |
+| # | 論点 | 関わる節 | 選択肢 | Spike の観察 |
 |---|---|---|---|---|
-| J1 | 個人の利用と商用の利用の区別 | (a) 解釈が要る | 本人の個人の利用に限る / 区別しない / JSCC に確かめる | 原文は区別していない。販売は無断ではできない側に明記 |
-| J2 | 自動の取得（頻度・作法） | (b) 明記なし | 1 営業日 1 回・User-Agent を名乗る・リダイレクトをたどらない（optionchan の今の作法）でよいとするか / 手での取得に限るか | 定めた記述は無い。optionchan は 1 営業日 1 回 |
-| J3 | 再配布（API の応答としてブラウザに返す・公開リポジトリ・fixture・AI への入力） | (c) 解釈が要る | 本人だけが見る本番に限る / 公開リポジトリと fixture には実ファイル・値を入れない（今の運用）/ AI に送る文脈に JSCC の値を入れるか | 原文は「転用、複製、改変または販売等」を無断ではできないとし、データのファイルへの及び方は書かれていない。今の AI の文脈は計算した証拠金の額だけで、ファイルの値（pnl・r・g）は送っていない |
-| J4 | 加工した値（r・g・前営業日の板・証拠金の額）の表示と配布 | (d) 解釈が要る | 本人の画面に出すだけ / 他人に見せる・配る形も含める / JSCC に確かめる | 原文は「改変」も並べる。計算に使うこと自体は S2 の案内の目的 |
-| J5 | 出典の表示とリンク | (e) 明記なし / リンクは明記あり | 画面・README に出典（JSCC の名前）を出すか / JSCC のページへリンクを張るか（張るなら事前に問い合わせフォームで知らせる） | 今の画面の印は `JSCC 11/20` などの名前だけで、リンクは無い |
-| J6 | 配り方（clone した人が各自で取得 / 本番が取得して配る） | 7.1 の「配り方の違い」解釈が要る | 各自で取得する形に限る（7.3 (c)）/ 本番のジョブで取得して API で返す（(b)）も認める | 原文に区別の記述は無い |
-| J7 | JSCC への問い合わせ | J1〜J6 | 問い合わせる（窓口は S1 の問い合わせフォーム）/ 問い合わせずに原文の範囲で決める | — |
-| J8 | 置き場（7.3）と費用・インフラの増加 | — | (b) ジョブ + GCS（月 1 ドル前後・Terraform 中〜大）/ (c) 利用者のファイル（0 円・Terraform なし）/ (d) 今のまま / 組み合わせ | (a) は今の Cloud Run に合わない |
-| J9 | 係数 r・g の作り手 | — | optionchan のまま（(d) の人だけ）/ simulator の変換のスクリプト・ジョブにも持つ（optionchan の手順を移す。純 Python なら依存なし、numpy なら依存の追加） | 純 Python で 1 限月 0.5 秒以下（今の optionchan の実装） |
-| J10 | #415 の板の気配の扱い | — | 清算値段を bid = ask に入れる / `quotation` に入れて清算値で評価するモード（スコープ外の「清算値モード」）を先にする / 使える板の判定を清算値の板だけ別にする | ファイルに気配は無い。今の判定（両側気配 60%）は気配を前提にしている |
+| J1 | 配り方（clone した人が各自で取得 / 本番が取得して配る） | 7.2 | 各自で取得する形に限る（7.2 (c)）/ 本番のジョブで取得して API で返す（(b)）も認める | 今のオーナーの本番は、見る人 = 取得の主体の本人だけ（IAP） |
+| J2 | 置き場（7.2）と費用・インフラの増加 | 7.2 | (b) ジョブ + GCS（月 1 ドル前後・Terraform 中〜大）/ (c) 利用者のファイル（0 円・Terraform なし）/ (d) 今のまま / 組み合わせ | (a) は今の Cloud Run に合わない |
+| J3 | 係数 r・g の作り手 | 7.3 | optionchan のまま（(d) の人だけ）/ simulator の変換のスクリプト・ジョブにも持つ（optionchan の手順を移す。純 Python なら依存なし、numpy なら依存の追加） | 純 Python で 1 限月 0.5 秒以下（今の optionchan の実装） |
+| J4 | #415 の板の気配の扱い | 7.1 | 清算値段を bid = ask に入れる / `quotation` に入れて清算値で評価するモード（スコープ外の「清算値モード」）を先にする / 使える板の判定を清算値の板だけ別にする | ファイルに気配は無い。今の判定（両側気配 60%）は気配を前提にしている |
 
-### 7.8 JSCC のインターフェイスの契約（#414。K18・K19）
+### 7.7 JSCC のインターフェイスの契約（#414。K18・K19）
 
 JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の形。optionchan を使わずに JSCC の表を自分で用意する人（自分の取り込み・変換で同じ表を作る人）は、この形に合わせれば `/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`（清算値段から作る前営業日の板。#415。同じデータセットの取引カレンダー `trading_calendar_latest` も読む。無ければ 503）がそのまま動き、板の供給元（`bigquery` / `file` / `quotes`）によらず画面の今の必要証拠金・シナリオの点・テール・追証の線が JSCC の計算になる（全領域 `bigquery` と同じ応答 = `api/tests/test_sources.py` の `test_jscc_with_file_or_quotes_board_matches_bigquery`）。
 
@@ -372,7 +357,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 - **絞り込み**: 5 表とも `business_date`（DATE）と `file_version`（STRING）の列を持つ（下の表に行が無い表でも WHERE で使う）。どの表も `business_date`（DATE。JSCC の営業日。日のパーティションにする。要求の基準日と等号、遡りは範囲）と `file_version`（STRING。公開ファイルの版。`'1600'` だけを読む）。`jscc_var_scenario`・`jscc_var_scenario_factor` はさらに `product_code IN ('NK225E', 'NK225F', 'NK225MF', 'NK225MCF')`（月次の OP とラージ・ミニ・マイクロの先物）、`jscc_var_scenario` は限月 `contract_period_code`（`YYYYMM` の文字列。清算値の板は限月で絞らず `product_code IN ('NK225E', 'NK225F')`・`contract_type IN ('OOP', 'FUT')` の全限月の 7 列 = `pnl` を読まない）、`jscc_var_parameter` は `record_id = 0`・`aggregation_group = 'IDX_IDX'`
 - **取り込みの記録と照らし方**: 基準日の `jscc_ingest_runs` のうち `status = 'succeeded'` で `finished_at` が最新の行の `jscc_run_id` を、その日の取り込みとする（無ければ `not_ready`）。ほかの表の行の `jscc_run_id` がそれと違えば `inconsistent`（取り直しの途中など。応答は 200 の `unavailable`）。1 回の取り込みで 4 表（と r・g の表）を同じ `jscc_run_id` で書く
 - **遡り**（`/api/jscc_factors`。ADR-0014）: 基準日の r・g が使えなければ、基準日を含め、基準日から 21 暦日（`settings.JSCC_FACTOR_RANGE_DAYS`）の中で succeeded の取り込みがある日（取引カレンダーではなく `jscc_ingest_runs` の日）を新しい順に 10 日（`JSCC_FACTOR_MAX_BACK`）まで探す。使える日 = 要求の限月の行（OP・先物のどちらか）がそろい、`NK225E` の行の `check_median_rel` が 5%（`JSCC_FACTOR_MAX_MEDIAN_REL`）以下（NULL は使う。先物だけの限月の行は見ない）。どれも使えなければ `no_recent`
-- **r・g の作り方**（K19）: `jscc_var_scenario_factor` は optionchan が `jscc_var_scenario` から毎日当てはめる派生の表。手順・入力・定数は 7.4（optionchan の `docs/data.md`「JSCC のシナリオの r・g の当てはめ（#168）」と `apps/ingest/src/optionchan_ingest/jscc_factor.py`）。simulator は当てはめない。`/api/jscc_factors` もシナリオの並び・信頼水準・ストレスの本数は同じ日の `jscc_var_scenario_set`・`jscc_var_parameter` から読む（`jscc_run_id` が違えば `inconsistent`）。r・g を作らないときも、この表は（行が空のまま）置く。行が無ければ `/api/jscc_factors` は `no_recent` で、画面はシナリオの点・テール・追証の線を概算に戻す（今の必要証拠金は 4 表だけで JSCC の計算になる）。表そのものが無いとクエリが失敗して 503（画面は「読めない」）になる
+- **r・g の作り方**（K19）: `jscc_var_scenario_factor` は optionchan が `jscc_var_scenario` から毎日当てはめる派生の表。手順・入力・定数は 7.3（optionchan の `docs/data.md`「JSCC のシナリオの r・g の当てはめ（#168）」と `apps/ingest/src/optionchan_ingest/jscc_factor.py`）。simulator は当てはめない。`/api/jscc_factors` もシナリオの並び・信頼水準・ストレスの本数は同じ日の `jscc_var_scenario_set`・`jscc_var_parameter` から読む（`jscc_run_id` が違えば `inconsistent`）。r・g を作らないときも、この表は（行が空のまま）置く。行が無ければ `/api/jscc_factors` は `no_recent` で、画面はシナリオの点・テール・追証の線を概算に戻す（今の必要証拠金は 4 表だけで JSCC の計算になる）。表そのものが無いとクエリが失敗して 503（画面は「読めない」）になる
 - **置き場の設定**: `DATA_SOURCE_JSCC=bigquery`・`GCP_PROJECT`（表のあるプロジェクト）・`BQ_DATASET`（表のあるデータセット。既定 `optionchan_tokyo`）・`BQ_LOCATION`。**制約**: `GCP_PROJECT`・`BQ_DATASET` は `bigquery` の領域すべてで 1 つ（領域ごとに別のデータセットは選べない）。JSCC の表だけを自分のデータセットに置くなら、ほかの領域は `bigquery` 以外（`file`・`quotes`・`none`）にするか、ほかの領域の表も同じデータセットに置く。API のサービスアカウントに、そのデータセットの `roles/bigquery.dataViewer` と、`GCP_PROJECT` のプロジェクトの `roles/bigquery.jobUser`（ジョブはこのプロジェクトで走る）が要る
 - 例の値はすべて架空（この文書・テストに公開ファイルの値を書かない。7 章の冒頭）
 
@@ -434,7 +419,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 ## 8. 過去データの差し替え先（#416）
 
-過去データの 4 本（IV 推移 `/api/atm_iv`・日次の値 `/api/atm_daily`・先物推移 `/api/future_bars`・銘柄の推移 `/api/option_bars`。領域 `iv`・`daily`・`bars`。3.1）を、optionchan の BigQuery の表と切り離して差し替えられるかの調査（Spike。確認日 2026-12-12）。続く実装の Issue の切り方の前提にする。**候補の規約の解釈・有料の契約・iv30 の定義はこの章では決めない**（原文の所在・要旨と観察を集め、判断は 8.6 と `docs/design.md` 13.2 の D19〜D22 に回す）。市場の値は書かず、件数・期間・大きさ・誤差の要約だけを書く。
+過去データの 4 本（IV 推移 `/api/atm_iv`・日次の値 `/api/atm_daily`・先物推移 `/api/future_bars`・銘柄の推移 `/api/option_bars`。領域 `iv`・`daily`・`bars`。3.1）を、optionchan の BigQuery の表と切り離して差し替えられるかの調査（Spike。確認日 2026-12-12）。続く実装の Issue の切り方の前提にする。**有料の契約・iv30 の定義・貯める前の過去の扱いはこの章では決めない**（観察を集め、判断は 8.6 と `docs/design.md` 13.2 の D20〜D22 に回す）。市場の値は書かず、件数・期間・大きさ・誤差の要約だけを書く。
 
 ### 8.1 Q1 必要最小限（使う機能 × 項目・期間・粒度）
 
@@ -456,29 +441,16 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 ### 8.2 Q2 候補の比較
 
-**どれも申し込み・登録・有料の呼び出しをしていない**。規約は公開ページの閲覧だけで、解釈は書かない（区分の「明記あり」は原文に書かれていること、「明記なし」は書かれていないこと、「解釈が要る」は書かれているがこの使い方に及ぶかが読み取れないこと）。
+**どれも申し込み・登録・有料の呼び出しをしていない**（公開ページの閲覧だけ）。
 
 | 候補 | 取れる期間 | 粒度 | 費用（公開の範囲） | iv | daily | bars（先物） | bars（銘柄） |
 |---|---|---|---|---|---|---|---|
 | (a) 利用者が自分で貯めた板（`quotes` の気配の一覧を時刻ごとに保存したもの。8.3） | 貯め始めてから（それより前は作れない） | 貯める間隔（1 分〜1 時間） | 0 円（板の供給元の費用は 1 章。置き場は 8.3 の大きさ） | 作れる（データ元の IV と `is_atm` が無い板は定義の判断が要る。D21） | 作れる | 作れる（`future.price` があれば） | 作れる（約定は `price` がある板だけ） |
 | (b) 日次の有料データ API（1 章の表の日次の候補 = J-Quants） | 未確認（この Spike では仕様・料金のページを閲覧していない。確かめる方法: 公開の API 仕様の「データの提供期間」を読む） | 日次（1 章: 27:00 ごろ更新） | 1 章の記述（スタンダード以上・月 3,300 円・税込。2025-08 の報道。要再確認） | 1d だけ（行使価格ごとの IV・基準ボラティリティから日次の値を組む。定義は iv30 と違う） | 作れる見込み（1・2 限月の清算値・IV・原資産価格。時刻は清算の時点で日中の終値ではない） | 日足だけ（先物の日次の四本値があるかは未確認） | 日足の四本値・清算値（気配・気配の IV が無い） |
-| (c) JSCC の公開ファイルの清算値段（7 章） | 2023-07-31 から（2023-11-06 より前は参考ファイル。7.2） | 1 営業日 1 回（1600 版） | 0 円（取得と置き場は 7.3） | 1d だけ（清算値段から Black-76 で IV を出して組む。定義は iv30 と違う） | 作れる（先物の清算値段 = f1・f2、清算値段の IV = iv・v1・v2。時刻は清算の時点） | 1 日 1 点（四本値は無い） | 1 日 1 点の清算値段（気配・約定が無い） |
-| (d) 証券会社の API の過去の足 | IB: 期限が過ぎた先物は満期から 2 年まで、**期限が過ぎたオプションは無い**。kabu ステーション API・立花 e 支店 API: 先物・オプションの過去の足を返す口が仕様に無い | IB: 1 分以上の足（30 秒以下は 6 か月まで） | IB: 口座・データの購読（非プロの額は未確認。1 章） | 未確認（IB の IV の足が日経225 の先物・指数に出るかは未確認） | 作れない（終わった限月のオプションが無い） | IB は作れる見込み（2 年まで） | 作れない（終わった限月が無い。今の限月だけなら IB で貯められる = (a) と同じ） |
-| (e) 無料の公開データ（日経平均プロフィルの指数値、FRED の日経平均） | 未確認（日経平均プロフィルの無料のダウンロードは日次 3 年分という検索結果のみ） | 日次 | 無料（指数のダウンロード）。商用・表示はライセンス契約 | 1d だけ・**別の定義**（日経平均ボラティリティー・インデックスは iv30 と別の算出方法の指数） | 作れない（フォワード・最終取引日が無い。`f1`・`l1` は必須） | 作れない（指数で先物ではない） | 作れない |
+| (c) JSCC の公開ファイルの清算値段（7 章） | 2023-07-31 から（2023-11-06 より前は参考ファイル。7.1） | 1 営業日 1 回（1600 版） | 0 円（取得と置き場は 7.2） | 1d だけ（清算値段から Black-76 で IV を出して組む。定義は iv30 と違う） | 作れる（先物の清算値段 = f1・f2、清算値段の IV = iv・v1・v2。時刻は清算の時点） | 1 日 1 点（四本値は無い） | 1 日 1 点の清算値段（気配・約定が無い） |
+| (d) 証券会社の API の過去の足 | IB: 期限が過ぎた先物は満期から 2 年まで、**期限が過ぎたオプションは無い**。kabu ステーション API・立花 e 支店 API: 先物・オプションの過去の足を返す口が仕様に無い | IB: 1 分以上の足（30 秒以下は 6 か月まで。取得の回数の制限あり: 小さい足で 10 分に 60 回まで・同じ要求を 15 秒以内に繰り返さない） | IB: 口座・データの購読（非プロの額は未確認。1 章） | 未確認（IB の IV の足が日経225 の先物・指数に出るかは未確認） | 作れない（終わった限月のオプションが無い） | IB は作れる見込み（2 年まで） | 作れない（終わった限月が無い。今の限月だけなら IB で貯められる = (a) と同じ） |
+| (e) 無料の公開データ（日経平均プロフィルの指数値、FRED の日経平均） | 未確認（日経平均プロフィルの無料のダウンロードは日次 3 年分という検索結果のみ） | 日次 | 無料（指数のダウンロード）。ほかに有料のデータ（年間契約） | 1d だけ・**別の定義**（日経平均ボラティリティー・インデックスは iv30 と別の算出方法の指数） | 作れない（フォワード・最終取引日が無い。`f1`・`l1` は必須） | 作れない（指数で先物ではない） | 作れない |
 | (f) 今の optionchan の表（基準） | 3 表とも 2018-10-19〜2026-12-11（データのある日 2,498 = UTC の日付の数）。`atm_cm_iv` 約 167 万行（`iv30` あり 88%）、`future_price` 約 167 万行、`option_price_hourly` 約 2,000 万行・取引最終日 100 個（2018-11-08 から） | 1 分（iv・先物）・1 時間（銘柄） | D8 の共有の上限の中 | 今のまま | 今のまま | 今のまま | 今のまま |
-
-規約（観点 = 過去分の保存 / 加工した値（iv30・足）の表示 / 自動の取得）:
-
-| 候補 | 原文の所在（確認日 2026-12-12） | 過去分の保存 | 加工した値の表示 | 自動の取得 | 要旨 |
-|---|---|---|---|---|---|
-| (a) 自分で貯めた板 | 板の供給元の規約（1 章の表。kabu ステーション API の仕様と案内、立花 e 支店 API の案内（`https://www.e-shiten.jp/e_api/` の「ご利用について」）） | 解釈が要る（供給元ごと） | 解釈が要る（供給元ごと） | 解釈が要る（供給元ごと） | kabu は「複製、加工、再利用、転載…を禁止」「お客さまご自身でご利用いただく場合に限り」（1 章）、立花は「当社提供情報は、蓄積、編集および加工等は禁止」（1 章。範囲は要確認）。貯めることそのものが「蓄積」「複製」に当たるかは供給元ごとに読む。optionchan の板を貯める場合は (f) と同じ |
-| (b) J-Quants | 未確認（閲覧していない。1 章の 2026-10-19 の記述だけ） | 明記なし（未確認） | 明記なし（未確認） | 明記なし（未確認） | 規約の本文をこの Spike では読んでいない。確かめる方法: 公開の利用規約・データの利用条件のページを読む |
-| (c) JSCC | 7.1 の S1〜S4 | 解釈が要る（7.1 (c)） | 解釈が要る（7.1 (d)） | 明記なし（7.1 (b)） | 7.1・7.7（D15 = `docs/design.md` 13.1 の K17 フル活用）と同じ。過去分（`archive.html`）の保存・それから組んだ日次の値の表示も同じ論点 |
-| (d) IB | `https://interactivebrokers.github.io/tws-api/historical_limitations.html`（過去の足の制限）。データの表示・保存の規約は購読の規約（未確認） | 明記なし（未確認） | 明記なし（未確認） | 明記あり（回数の制限: 小さい足で 10 分に 60 回まで、同じ要求を 15 秒以内に繰り返さない など） | 過去の足の制限の頁は「期限が過ぎたオプション」「オプションの日次（EOD）」を取れないものに挙げる。保存・表示の条件はデータの購読の規約で、この Spike では読んでいない |
-| (d) kabu ステーション API・立花 e 支店 API | `https://raw.githubusercontent.com/kabucom/kabusapi/master/reference/kabu_STATION_API.yaml`（口の一覧）・`https://www.e-shiten.jp/e_api/` | — | — | — | 過去の足の口が無い（kabu の歩み値 `/timeandsales` は株式の市場だけ。立花は時価の照会だけ）ので、過去データの候補にならない（今の値を貯めるなら (a)） |
-| (e) 日経平均プロフィル | 利用規約 `https://indexes.nikkei.co.jp/nkave/archives/file/terms_of_use_jp.pdf`（2019-08-30 更新） | 明記あり | 明記あり | 明記なし | 「利用者自身による利用または利用者の属する組織内に於ける内部利用に限る」、別途書面で許可された場合を除き「本サービスで提供される情報を蓄積すること」をしない（印刷した情報の保存を除く）、許可なく「複製、編集…公衆送信などに使用することはできません」。自動の取得の定めは無い（HTML のページは自動の取得に 403 を返した）。表示・商用はライセンス契約（`…/nkave/license`。閲覧できず検索結果のみ） |
-| (e) FRED の日経平均 | `https://fred.stlouisfed.org/series/NIKKEI225` の注記 | 明記あり（原文: research … is permitted） | 解釈が要る | 明記なし | 「Downloading the data for research reports or research projects is permitted.」、データそのもの・それを含む研究のレポートを第三者に配るときは提供元に報告して許可を求める（「report back to the Nikkei, Inc for permission」）。個人の画面に出すことが「研究」に当たるかは書かれていない。指数で先物ではないので bars には使えない |
-| (f) optionchan | 1 章（取り込み元のサイトの規定による） | 解釈が要る | 解釈が要る | 解釈が要る | 今の板と同じ論点（#416 の背景）。この Spike は取り込み元のサイトを閲覧していない |
 
 - 観察: Q1 の最小限（2018-10 からの日次と 1 分の IV・先物・銘柄の 1 時間足）を **ひとつで満たす候補は (f) だけ**。(a) は形はそろうが期間が貯め始めから、(b)(c) は日次だけ（1m・1h の IV 推移・銘柄の 1 時間足は作れない）、(d) は終わった限月のオプションが無い、(e) は定義が違い IV だけ。組み合わせ（例: daily を (b) か (c)、iv・bars を (a)）は、領域ごとに供給元を分けられる今の作り（3.1）でそのまま表せる。組み合わせたときは iv と daily の定義が違いうる（8.4 の `definition`）
 - 日次の候補 (b)(c) で daily を作ると、`t` が清算の時点（日中の終値の 15:00 ではない）・`iv` が iv30 と違う定義になる。追証マップ・`iv_stats`・再生は日々の比・差を使うので形は崩れないが、今の系列とつなぐと段差が出うる（未測。確かめる方法: 同じ日の (f) の `atm_daily` と (c) から組んだ値の差の分位を、値を書かずに測る）
@@ -520,7 +492,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 ### 8.4 Q4 中立のファイルの形の案
 
-`quotes`（4 章）・JSCC（7.5）と同じ考え方: 利用者・変換のスクリプトがこの形で書けば、API はアダプタ無しで読む。API は今と同じ応答（`docs/design.md` 7.1）を作る（束ね・取引日の切り方・キャッシュは API の側）。版の上げ方も同じ（項目を足すだけなら版はそのまま、意味・単位を変えたら上げる）。
+`quotes`（4 章）・JSCC（7.4）と同じ考え方: 利用者・変換のスクリプトがこの形で書けば、API はアダプタ無しで読む。API は今と同じ応答（`docs/design.md` 7.1）を作る（束ね・取引日の切り方・キャッシュは API の側）。版の上げ方も同じ（項目を足すだけなら版はそのまま、意味・単位を変えたら上げる）。
 
 | 領域 | ファイル（置き場は環境変数のディレクトリ） | 項目 | 型 | 単位・意味 | 必須 |
 |---|---|---|---|---|---|
@@ -573,7 +545,7 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 
 ### 8.5 Q5 実装する Issue の切り方
 
-結論: **2 本を起票し、1 本は D21・D22 の判断の後に回す**。候補ごとの取り込み（(b) の日次の有料 API・(c) の清算値段から日次・(e) の指数）は規約・費用の判断（D19・D20）を待つので、今は起票しない。
+結論: **2 本を起票し、1 本は D21・D22 の判断の後に回す**。候補ごとの取り込み（(b) の日次の有料 API・(c) の清算値段から日次・(e) の指数）は費用と定義の判断（D20〜D22）を待つので、今は起票しない。
 
 | 順 | Issue（案） | 中身 | 依存・待つもの |
 |---|---|---|---|
@@ -581,21 +553,15 @@ JSCC の領域（`DATA_SOURCE_JSCC=bigquery`）が読む BigQuery の 5 表の�
 | 2 | 過去データの bars の領域に中立のファイルの供給元 `file` を足す | 8.4 の先物・銘柄の形を読む `DATA_SOURCE_BARS=file`（`BARS_DIR`）。応答は今と同じ | なし（1 と並べてよい。同じ読み方の部品を共有するなら 1 の後） |
 | 3（判断の後） | 貯めた板（`quotes` の時刻ごとの保存）から iv・daily・bars のファイルを作るスクリプト | 8.3 の (1)(2)。データ元の IV・`is_atm` の無い板の iv30 の定義 | 1・2 の形、D21（iv30 の定義）、D22（作れない期間の扱い）。貯め方（間隔・置き場）は利用者の環境 |
 
-- 見送り（今は起票しない）の理由: (b)(c)(e) の取り込みは規約の解釈（D19。(c) は D15 = K17）と有料の契約（D20）が先。(d) の証券会社の過去の足は終わった限月のオプションが無く、銘柄の推移・daily の最小限を満たさない（先物の足だけなら 3 のスクリプトに供給元の足を渡す形で足りる）
+- 見送り（今は起票しない）の理由: (b) は有料の契約（D20）が先。(b)(c)(e) はどれも日次で定義が iv30 と違うので、iv30 の定義（D21）と貯める前の過去の扱い（D22）が先。(d) の証券会社の過去の足は終わった限月のオプションが無く、銘柄の推移・daily の最小限を満たさない（先物の足だけなら 3 のスクリプトに供給元の足を渡す形で足りる）
 - 起票した Issue: #423（1. iv・daily の `file`）・#424（2. bars の `file`）。3（貯めた板からファイルを作るスクリプト）は D21・D22 の判断の後
 
 ### 8.6 Q6 オーナー判断が要るもの
 
-8.2 の「明記なし」「解釈が要る」の行はすべてここに載せる（`docs/design.md` 13.2 の D19〜D22 にも行で。H1〜H6 = D19、H7 = D20、H8 = D21、H9 = D22）。Spike は決めない。
+判断が要るものはここに載せる（`docs/design.md` 13.2 の D20〜D22 にも行で。H1 = D20、H2 = D21、H3 = D22）。Spike は決めない。
 
-| # | 論点 | 8.2 の行 | 選択肢 | Spike の観察 |
+| # | 論点 | 関わる候補 | 選択肢 | Spike の観察 |
 |---|---|---|---|---|
-| H1 | (a) 自分で貯めた板の保存・加工・自動の取得 | (a) 解釈が要る（3 観点） | 供給元ごとに利用者が確かめる（文書の注意書きだけ）/ 規約が保存・加工を禁じる供給元は 3 のスクリプトの対象から外す / 供給元に確かめる | kabu は複製・加工の禁止、立花は蓄積・編集・加工の禁止の記述（1 章）。貯めること自体の扱いは供給元ごとに読む必要がある |
-| H2 | (b) J-Quants の規約（過去分の保存・加工した値の表示・自動の取得） | (b) 明記なし（未確認） | 規約を読んでから決める / 候補から外す | この Spike では規約・料金・提供期間のページを読んでいない |
-| H3 | (c) JSCC の清算値段を過去データ（daily）にも使うか | (c) 解釈が要る / 明記なし | D15（13.1 の K17 = フル活用）に従う / 板・JSCC の証拠金だけに使い、過去データには使わない | 過去分は 2023-07 から（再生の 8 件のうち 4 件だけ）。論点は 7.7 の J3・J4 と同じ |
-| H4 | (d) IB の過去の足の保存・表示 | (d) 明記なし（未確認） | 購読の規約を読んでから決める / 候補から外す | 終わった限月のオプションが無く、先物の足（満期から 2 年まで）だけ |
-| H5 | (e) 公開の指数（日経平均プロフィル・FRED）の表示 | (e) 解釈が要る / 明記なし（自動の取得） | 使わない / 日本経済新聞社に許可を求める（蓄積は書面の許可が要ると明記）/ FRED の「研究」の範囲で読む | 定義が iv30 と違い、IV だけ（daily・bars は作れない）。日経平均プロフィルの規約は蓄積・編集を許可なしではできないと明記 |
-| H6 | (f) 今の optionchan の表の規約 | (f) 解釈が要る | 今のまま / 差し替え先が決まるまで既定のまま | 取り込み元のサイトの規定による（1 章）。この Spike は取り込み元を閲覧していない |
-| H7 | 有料の候補を契約するか | (b)・(d)・(e) の有料 | 契約しない / J-Quants（1 章の料金）/ IB の購読 / 日経の有料データ（年間契約） | どれも申し込み・呼び出しをしていない。日次の候補は 1m・1h の IV 推移・銘柄の 1 時間足を満たさない |
-| H8 | iv30 の定義（データ元の IV・`is_atm` の無い板と、別の供給元の系列） | — | 今の定義のまま（無い板では出さない）/ 案 A（気配から Black-76・基準は合成先物）/ 案 B（モデルの ATM IV）/ 別の定義の系列を印つきで並べる | 合成の板で案 A の差 ≤ 0.003pt・案 B ≤ 0.11pt（仕組みの確認。実データの差は未測で、`docs/design.md` 付録 A.3 の RMSE 0.13〜0.22pt の程度が効く）。IV 推移の「今」の 1 点（6 章の残り）と同じ論点 |
-| H9 | 貯める前の過去（2018-10 から）の扱い | — | 貯め始めてからだけ（古い出来事・all の窓は欠ける）/ daily だけ日次の候補で埋める（定義の印つき）/ 今の optionchan のまま残す（領域ごとに既定の `bigquery`） | 板の蓄積は過去を作れない。(c) は 2023-07 から、(f) は 2018-10 から |
+| H1 | 有料の候補を契約するか | (b)・(d)・(e) の有料 | 契約しない / J-Quants（1 章の料金）/ IB の購読 / 日経の有料データ（年間契約） | どれも申し込み・呼び出しをしていない。日次の候補は 1m・1h の IV 推移・銘柄の 1 時間足を満たさない |
+| H2 | iv30 の定義（データ元の IV・`is_atm` の無い板と、別の供給元の系列） | — | 今の定義のまま（無い板では出さない）/ 案 A（気配から Black-76・基準は合成先物）/ 案 B（モデルの ATM IV）/ 別の定義の系列を印つきで並べる | 合成の板で案 A の差 ≤ 0.003pt・案 B ≤ 0.11pt（仕組みの確認。実データの差は未測で、`docs/design.md` 付録 A.3 の RMSE 0.13〜0.22pt の程度が効く）。IV 推移の「今」の 1 点（6 章の残り）と同じ論点 |
+| H3 | 貯める前の過去（2018-10 から）の扱い | — | 貯め始めてからだけ（古い出来事・all の窓は欠ける）/ daily だけ日次の候補で埋める（定義の印つき）/ 今の optionchan のまま残す（領域ごとに既定の `bigquery`） | 板の蓄積は過去を作れない。(c) は 2023-07 から、(f) は 2018-10 から |
