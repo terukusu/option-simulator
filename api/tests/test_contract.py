@@ -149,11 +149,11 @@ def test_jscc_scenario_set_nested_columns():
     assert sub["scenario_type"].get("mode") == "REQUIRED"
 
 
-def _jscc_doc_tables() -> dict[str, list[list[str]]]:
-    """docs/data-sources.md 7.7 の表（見出し `#### \\`表名\\`` ごとの行。セルは前後の空白を落とす）"""
+def _doc_tables(section: str) -> dict[str, list[list[str]]]:
+    """docs/data-sources.md の節（7.7・8.4）の表（見出し `#### \\`表名\\`` ごとの行。セルは前後の空白を落とす）"""
     text = (API_ROOT.parent / "docs" / "data-sources.md").read_text(encoding="utf-8")
-    m = re.search(r"^### 7\.7 .*?$(.*?)(?=^## |^### )", text, re.S | re.M)
-    assert m, "docs/data-sources.md に 7.7 の節が無い"
+    m = re.search(rf"^### {re.escape(section)} .*?$(.*?)(?=^## |^### |\Z)", text, re.S | re.M)
+    assert m, f"docs/data-sources.md に {section} の節が無い"
     tables: dict[str, list[list[str]]] = {}
     current = None
     for line in m.group(1).splitlines():
@@ -169,10 +169,25 @@ def _jscc_doc_tables() -> dict[str, list[list[str]]]:
 def test_jscc_contract_doc_matches_relations():
     # #414（K18）: 利用者向けの JSCC の契約（data-sources 7.7）は contract.py の JSCC の Relation と同じ表・列・型・
     # 必須・配列。表ごとに、同じ表を読む Relation の列・必須・配列の和
+    _assert_doc_matches("7.7", [q for q in contract.RELATIONS if q.startswith("jscc_")], tables=5)
+
+
+# 過去データの 4 本（/api/atm_iv・/api/atm_daily・/api/future_bars・/api/option_bars）と、その日足・先物の限月に使う
+# 取引カレンダーの Relation（#433）
+HISTORY_QUERIES = ("atm_cm_iv", "atm_cm_daily", "future_bars", "option_bars", "trading_calendar")
+
+
+def test_history_contract_doc_matches_relations():
+    # #433（K25）: 利用者向けの過去データの契約（data-sources 8.4）は contract.py の過去データの Relation と
+    # 同じ表・列・型・必須・配列。表ごとに、同じ表を読む Relation の列・必須・配列の和
+    # （atm_cm_iv = atm_cm_iv + atm_cm_daily）
+    _assert_doc_matches("8.4", HISTORY_QUERIES, tables=4)
+
+
+def _assert_doc_matches(section: str, queries, tables: int) -> None:
     want: dict[str, dict[str, tuple[str, bool, bool]]] = {}
-    for q, rel in contract.RELATIONS.items():
-        if not q.startswith("jscc_"):
-            continue
+    for q in queries:
+        rel = contract.RELATIONS[q]
         cols = want.setdefault(rel.name, {})
         for col, typ in rel.columns:
             prev = cols.get(col)
@@ -180,10 +195,10 @@ def test_jscc_contract_doc_matches_relations():
             req = col in rel.required or (prev is not None and prev[1])
             rep = col in rel.repeated or (prev is not None and prev[2])
             cols[col] = (typ, req, rep)
-    assert len(want) == 5
-    tables = _jscc_doc_tables()
-    assert set(tables) == set(want)
-    for name, rows in tables.items():
+    assert len(want) == tables
+    doc = _doc_tables(section)
+    assert set(doc) == set(want)
+    for name, rows in doc.items():
         got = {}
         for row in rows:
             assert len(row) == 5, (name, row)
