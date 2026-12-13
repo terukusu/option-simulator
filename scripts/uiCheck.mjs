@@ -5897,6 +5897,9 @@ async function backFlows(vp) {
     await lp
       .waitForSelector('header.top > .menu-wrap [role="menu"]', { timeout: 3000 })
       .catch(() => {});
+    // メニューの段が履歴に積まれる（後始末 = setTimeout 0）のを待ってから Esc。積まれる前の Esc は「開いて閉じた」を
+    // 差し引きして履歴を触らない（go も popstate も起きない = この項目の前提が立たない）ので、段を待つ（#419）
+    const pushed = await backWait(lp, 1);
     await lp.keyboard.press('Escape');
     const before = await lp.evaluate(() => window.__pops);
     await lp.focus(val);
@@ -5917,8 +5920,8 @@ async function backFlows(vp) {
     const back = await lp.evaluate(() => history.state?.back ?? null);
     check(
       `${tag} ⋯ を Esc で閉じた直後に数値入力へ入る → 遅れて届く popstate の後も入力欄にフォーカス`,
-      before === 0 && opened && popped && inInput && back === 0,
-      `popstate ${before === 0 ? '入力の後' : '入力の前'}・入力欄 ${opened ? 'あり' : 'なし'}・フォーカス ${inInput ? '入力欄' : '外'}・back ${back}`,
+      pushed.ok && before === 0 && opened && popped && inInput && back === 0,
+      `開いて back ${pushed.now}・popstate ${popped ? (before === 0 ? '入力の後' : '入力の前') : '来ない'}・入力欄 ${opened ? 'あり' : 'なし'}・フォーカス ${inInput ? '入力欄' : '外'}・back ${back}`,
     );
     await late.close();
   }
@@ -6785,6 +6788,9 @@ async function manualFlows(vp) {
   await backFresh(page);
   await openFromMore(page, 'マニュアル', TERM_CARD);
   const toc = await tcWait(page, 'マニュアルの目次');
+  // 見出しは開いたときに出るが、目次（本文）はマニュアルを読み込んでから描く（AC11 の遅延の読み込み。再読み込みの後は
+  // 毎回「読み込み中」から）。見出しだけを待って数えると 0 行になるので、目次の行が出るのを待つ（#419）
+  await page.waitForSelector(`${TC_BODY} .tc-toc .tc-link`, { timeout: 8000 }).catch(() => {});
   const n = await page.$$eval(`${TC_BODY} .tc-toc .tc-link`, (els) => els.length);
   const s = await page.evaluate((body) => {
     const b = document.querySelector(body);
@@ -11754,9 +11760,16 @@ async function tabFlows(vp) {
   await page.click(menuItem('名前を変える…'));
   const input = 'dialog.sheet[open] input[aria-label="タブの名前"]';
   await page.waitForSelector(input, { timeout: 3000 });
-  const focused = await page.evaluate(
-    () => document.activeElement?.getAttribute('aria-label') === 'タブの名前',
-  );
+  // 欄へのフォーカスは showModal（最初の × へ移る）の後の useEffect（描いた後）で入る（RenameDialog.tsx）。欄が DOM に
+  // 出た瞬間はまだ × にあることがある（390×844 で毎回）ので、フォーカスが欄に入るのを待つ（#419）
+  const focused = await page
+    .waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'タブの名前',
+      undefined,
+      { timeout: 2000 },
+    )
+    .then(() => true)
+    .catch(() => false);
   await page.fill(input, 'B2');
   await page.keyboard.press('Enter');
   const c1 = await savedWorkspace(page);
@@ -13497,14 +13510,28 @@ async function surfaceDprFlow() {
   const r = await page.evaluate(() => {
     const cv = document.querySelector('.chart > canvas.surface');
     const b = cv?.getBoundingClientRect();
-    return cv && b ? { w: cv.width, h: cv.height, cw: b.width, ch: b.height } : null;
+    return cv instanceof HTMLCanvasElement && b
+      ? {
+          w: cv.width,
+          h: cv.height,
+          cw: b.width,
+          ch: b.height,
+          iw: cv.clientWidth,
+          ih: cv.clientHeight,
+        }
+      : null;
   });
   const px = await surfacePixels(page);
+  // 舞台の大きさは整数の CSS px（useSize = clientWidth / clientHeight。SVG の width / height と同じ）で、backing はその × 2。
+  // 描画域の箱が端数の高さ（例 459.72px）のとき、箱 × 2 の丸め（919）と整数の px × 2（920）は 1 device px ずれるので、
+  // 箱ではなく整数の CSS px（canvas は .chart に inset 0 で重ねるので同じ箱）と比べる（#419）
   check(
     '#88 参考 1440x900 DPR 2: canvas の backing が CSS px × 2・描画域の外は 0',
     !!r &&
-      r.w === Math.round(r.cw * 2) &&
-      r.h === Math.round(r.ch * 2) &&
+      r.w === r.iw * 2 &&
+      r.h === r.ih * 2 &&
+      Math.abs(r.iw - r.cw) < 1 &&
+      Math.abs(r.ih - r.ch) < 1 &&
       !!px &&
       px.inside > 0 &&
       px.outside === 0,
@@ -14180,7 +14207,17 @@ async function keyFlows(vp) {
       .waitForSelector(input, { timeout: 2000 })
       .then(() => true)
       .catch(() => false);
-    const inInput = hasInput && (await activeIs(input));
+    // 欄へのフォーカスは欄を描いた後の useEffect で入る（Stepper.tsx）。欄が DOM に出た瞬間はまだ .val にあることがあり、
+    // そのまま 1・G・T を押すと押している間にフォーカスが欄へ移って「フォーカスが動いた」と数える（#419）ので、欄に
+    // フォーカスが入るのを待つ
+    const inInput =
+      hasInput &&
+      (await page
+        .waitForFunction((q) => document.activeElement?.matches(q) === true, input, {
+          timeout: 2000,
+        })
+        .then(() => true)
+        .catch(() => false));
     const activeNow = await page.evaluate(
       () => `${document.activeElement?.tagName.toLowerCase()}.${document.activeElement?.className}`,
     );
@@ -17297,9 +17334,19 @@ async function aiAttachFlow(vp) {
   // 止めない（2 回目のレビュー 2-1。PC だけ = AI を左の列に開いたままダイアログを開ける）
   if (vp.width >= 1200) {
     const opened = await importOpen(page);
+    // [画像を選ぶ] の input は開いた直後は AI の状態を読む間（「AI の状態を読んでいます…」）押せない（disabled）。無効の
+    // input への落としは AI のパネルが止める（読み取りの最中と同じ規則）ので、押せるようになるのを待ってから落とす（#419）
+    const enabled = opened
+      ? await page
+          .waitForSelector(`${IMPORT_DLG} input[data-act="pick-image"]:not([disabled])`, {
+            timeout: 5000,
+          })
+          .then(() => true)
+          .catch(() => false)
+      : false;
     const r = opened
       ? await page.evaluate((dlg) => {
-          const input = document.querySelector(`${dlg} input[type="file"]`);
+          const input = document.querySelector(`${dlg} input[data-act="pick-image"]`);
           const dt = new DataTransfer();
           dt.items.add(
             new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' }),
@@ -17322,8 +17369,8 @@ async function aiAttachFlow(vp) {
       : { input: false, overOk: false, dropOk: false };
     check(
       `${tag} AI を開いたまま読み取りのダイアログの [画像を選ぶ] に落とすと既定の動きを止めない（2 回目のレビュー 2-1）`,
-      opened && r.input && r.overOk && r.dropOk,
-      `ダイアログ ${opened}・input ${r.input}・dragover ${r.overOk ? '止めない' : '止めた'}・drop ${r.dropOk ? '止めない' : '止めた'}`,
+      opened && enabled && r.input && r.overOk && r.dropOk,
+      `ダイアログ ${opened}・押せる ${enabled}・input ${r.input}・dragover ${r.overOk ? '止めない' : '止めた'}・drop ${r.dropOk ? '止めない' : '止めた'}`,
     );
     await page.keyboard.press('Escape');
     await page.waitForSelector(IMPORT_DLG, { state: 'detached', timeout: 3000 }).catch(() => {});
