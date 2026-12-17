@@ -24,15 +24,40 @@
   flex: 1;
 }
 
-@container (max-width: 399.98px) {
-  /* 左右の余白を詰める（#292: スマホの記号ボタン 32px の ⟳ を 360px に収める） */
-  .iv-tools {
-    gap: 4px;
-    padding-inline: var(--sp-2);
+/*
+ * 狭い枠（パネル < 520px。PC の左の列 ≈ 431px・タブレット ≈ 382px・スマホ）: 足の Seg は短い字（日 週 月）、表示の形は
+ * 記号（ローソク足・折れ線）にし、Seg の間隔・内側・ボタンの左右を詰めて 8 個の足を 1 行に入れる（#436。読み上げ名は
+ * aria-label の全文。ボタンの幅の床 24px は parts.css の min-width のまま）
+ */
+@container (max-width: 519.98px) {
+  .iv-tools .seg {
+    gap: 1px;
+    padding: 1px;
   }
 
   .iv-tools .seg > button {
-    padding: 0 5px;
+    padding: 0 2px;
+  }
+
+  .iv-tools .seg > button > .seg-full {
+    display: none;
+  }
+
+  .iv-tools .seg > button > .seg-short {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+@container (max-width: 399.98px) {
+  /* 左右の余白を詰める（#292: スマホの記号ボタン 32px の ⟳ を 360px に収める。#436 で 8px → 4px） */
+  .iv-tools {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+
+  .iv-tools .seg > button {
     font-size: var(--fs-sm);
   }
 }

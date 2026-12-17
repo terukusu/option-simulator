@@ -11,7 +11,6 @@ import {
   fmtIvPt,
   IV_FOCUS_LABEL,
   IV_HINT,
-  IV_MODES,
   IV_NOTE,
   IV_TFS,
   type IvMode,
@@ -23,7 +22,7 @@ import {
   ivScenarioLevel,
   lineSegments,
 } from '../../view/ivHistory';
-import { type IvLoadState, ivInProgress, ivLoadView } from '../../view/ivLoad';
+import { type IvLoadState, ivBarsInProgress, ivLoadView } from '../../view/ivLoad';
 import { PanelHead } from '../PanelHead';
 import { AskAi } from '../parts/AskAi';
 import { Icon } from '../parts/Icon';
@@ -31,7 +30,7 @@ import { ManualLinks } from '../parts/ManualLinks';
 import { Popover } from '../parts/Popover';
 import { Seg } from '../parts/Seg';
 import { TermLinks } from '../parts/TermLinks';
-import { IvPlot } from './IvPlot';
+import { IV_MODE_OPTIONS, IvPlot } from './IvPlot';
 
 export interface IvHistoryProps {
   load: IvLoadState;
@@ -92,8 +91,8 @@ function IvHistoryView(p: IvHistoryProps) {
       setCur(i === null ? null : { bars, i, y: y ?? null }),
     [bars],
   );
-  // 右端の足が進行中（表の作り直しの中。立会の外・週末で表が止まっていれば確定として描く）
-  const rightLoaded = ivInProgress(entry);
+  // 右端の足が進行中（表の作り直しの中。立会の外・週末で表が止まっていれば確定として描く。週足・月足は週 / 月の途中も）
+  const rightLoaded = ivBarsInProgress(entry, tf, p.nonTradingDays);
   // 読み取りは十字線の足が表示範囲の内のときだけその足（外へパンしたら最新の足 = 十字線と一緒に外す。#227）
   const shown = ivCursorShown(cursor, bars.length, viewport);
   const ro = ivReadout(bars, tf, shown, rightLoaded);
@@ -131,7 +130,7 @@ function IvHistoryView(p: IvHistoryProps) {
       <div class="panel-body market-body" tabIndex={-1} role="group" aria-label={IV_FOCUS_LABEL}>
         <div class="iv-tools">
           <Seg label="足" value={tf} options={IV_TFS} onChange={p.onTf} />
-          <Seg label="表示の形" value={view.mode} options={IV_MODES} onChange={p.onMode} />
+          <Seg label="表示の形" value={view.mode} options={IV_MODE_OPTIONS} onChange={p.onMode} />
           <span class="spacer" />
           {bars.length > 0 && (
             <AskAi topic="iv.history" label="ATM IV（30 日固定）" make={makeAsk} short />

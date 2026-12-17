@@ -3,7 +3,7 @@ import { useMemo, useState } from 'preact/hooks';
 import type { Domain } from '../../chart/scale';
 import { pure } from '../../components/pure';
 import type { OptionBarsCtl } from '../../components/useOptionBars';
-import { IV_MODES, ivCursorShown, resolveIvViewport } from '../../view/ivHistory';
+import { ivCursorShown, resolveIvViewport } from '../../view/ivHistory';
 import {
   OPT_EMPTY_TEXT,
   OPT_FOCUS_LABEL,
@@ -24,6 +24,7 @@ import {
   optPlotBars,
   optReadout,
   optReadoutIndex,
+  optResampleWeekly,
   optSegments,
   optTitle,
   optTradeIvMarks,
@@ -34,7 +35,7 @@ import { Icon } from '../parts/Icon';
 import { ManualLinks } from '../parts/ManualLinks';
 import { Popover } from '../parts/Popover';
 import { Seg } from '../parts/Seg';
-import { IvPlot } from './IvPlot';
+import { IV_MODE_OPTIONS, IvPlot } from './IvPlot';
 
 export interface OptHistoryProps {
   target: OptTarget;
@@ -59,7 +60,11 @@ function OptHistoryView(p: OptHistoryProps) {
   const { target, ctl } = p;
   const { tf, entry } = ctl;
   const data = entry?.data ?? null;
-  const raw = data?.bars ?? NO_BARS;
+  // 週足は日足の応答を束ねる（#436）
+  const raw = useMemo(() => {
+    const b = data?.bars ?? NO_BARS;
+    return tf === '1w' ? optResampleWeekly(b) : b;
+  }, [data, tf]);
   const plot = useMemo(() => optPlotBars(raw), [raw]);
   const { price, skip, iv, ivSkip } = plot;
   const segments = useMemo(
@@ -132,7 +137,7 @@ function OptHistoryView(p: OptHistoryProps) {
       <div class="panel-body market-body" tabIndex={-1} role="group" aria-label={OPT_FOCUS_LABEL}>
         <div class="iv-tools">
           <Seg label="足" value={tf} options={OPT_TFS} onChange={ctl.setTf} />
-          <Seg label="表示の形" value={ctl.mode} options={IV_MODES} onChange={ctl.setMode} />
+          <Seg label="表示の形" value={ctl.mode} options={IV_MODE_OPTIONS} onChange={ctl.setMode} />
           <span class="spacer" />
           <button
             type="button"

@@ -21,6 +21,8 @@ export const ICON_NAMES = [
   'back',
   'chart',
   'attach',
+  'candle',
+  'line',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -82,6 +84,16 @@ const PATHS: Record<IconName, ComponentChildren> = {
   attach: (
     <path d="M14.5 8.4l-5.7 5.7a3.3 3.3 0 0 1-4.6-4.6l6.1-6.1a2.2 2.2 0 0 1 3.1 3.1l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.6-5.6" />
   ),
+  // ローソク足（#436。推移の表示の形の Seg の狭い枠）: ひげと実体の 2 本（右は塗り）
+  candle: (
+    <>
+      <path d="M5.5 2.5V5M5.5 12v3.5M12.5 4v3M12.5 13v2" />
+      <rect x="3.5" y="5" width="4" height="7" rx="0.6" />
+      <rect x="10.5" y="7" width="4" height="6" rx="0.6" {...DOT} />
+    </>
+  ),
+  // 折れ線（#436。表示の形の Seg。軸のある chart = 推移を開く とは別の形）
+  line: <path d="M2.5 13.5l4-5 3.5 3 5.5-7.5" />,
 };
 
 export function Icon(p: { name: IconName }) {

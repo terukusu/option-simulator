@@ -22,10 +22,26 @@
  * - 先物推移（#190）も同じ reducer を使う（足の型 B は総称。先物は限月 m を持つ FutBar）。IV 推移とは状態を別に持つ。
  *   open の at（IV 推移 ⇄ 先物の切替で受け取った見ていた時間の範囲）が読み済みの外なら、setTf と同じくその時間の
  *   1 回分を読む
+ * - 週足・月足（#436）は日足の読み込みを共有する（ivSource = 1d）。表示する足（barsForTf。左端の欠けた週 / 月を除く）が
+ *   初期表示の本数（IV_INITIAL_BARS）に満たず左が終わっていなければ、続けて左の 1 回分を読む（ivNeedsFill。loaded・
+ *   setTf・open の後。空の左の連鎖と同じくデバウンスなし。本数に届くか左が終わったら止まる）
  */
 
 import type { AtmIvData, AtmIvSource, IvBar } from '../../data';
-import { IV_DEFAULT_TF, type IvTf, ivSource, mergeBars } from './ivHistory';
+import {
+  barsForTf,
+  IV_DEFAULT_TF,
+  IV_INITIAL_BARS,
+  type IvTf,
+  isIvPeriodTf,
+  isIvTradingDay,
+  ivNextPeriodStart,
+  ivPeriodStart,
+  ivSource,
+  ivTradingDayStart,
+  jstDayIndex,
+  mergeBars,
+} from './ivHistory';
 
 const DAY_S = 86400;
 
@@ -256,6 +272,33 @@ const overlaps = (e: IvEntry, from: number, to: number) => to >= e.start && from
 const covers = (e: IvEntry | undefined, at: IvAt): boolean =>
   !!e && (!at || (at.right ? e.rightLoaded : overlaps(e, at.from, at.to)));
 
+/**
+ * 週足・月足の表示する足の左端の基準（barsForTf の completeFrom）: 左が終わっていなければ読み済みの範囲の始まり（その前に
+ * 始まる週 / 月は日足が欠けている）、終わっていれば −∞（データの始まりの週 / 月も出す）
+ */
+export function ivCompleteFrom(e: IvEntry): number {
+  return e.leftDone ? Number.NEGATIVE_INFINITY : e.start;
+}
+
+/**
+ * 週足・月足で、続けて左の 1 回分を読むか（#436）: 日足の読み済みがあり、左が終わっておらず、表示する足が初期表示の本数に
+ * 満たず、左に読む範囲がある。他の足では false
+ */
+export function ivNeedsFill<B extends IvBar>(s: IvLoadState<B>): boolean {
+  if (!isIvPeriodTf(s.tf)) return false;
+  const e = s.entries['1d'];
+  if (!e || e.leftDone) return false;
+  if (barsForTf(e.bars, s.tf, ivCompleteFrom(e)).length >= IV_INITIAL_BARS[s.tf]) return false;
+  return ivLeftRange(e, '1d') !== null;
+}
+
+/** 続けて読む左の 1 回分（ivNeedsFill のときだけ。読み済みの状態はそのまま） */
+function issueFill<B extends IvBar>(s: IvLoadState<B>): IvLoadResult<B> | null {
+  const e = s.entries['1d'];
+  const range = e && ivNeedsFill(s) ? ivLeftRange(e, '1d') : null;
+  return range ? issue(s, '1d', 'left', range) : null;
+}
+
 /** 見ていた時間の 1 回分（右端が見えていた・無ければ右端の 1 回分） */
 function issueAt<B extends IvBar>(s: IvLoadState<B>, src: AtmIvSource, at: IvAt): IvLoadResult<B> {
   return at && !at.right ? issue(s, src, 'jump', ivRangeAt(at.to, src)) : issue(s, src, 'right');
@@ -270,7 +313,8 @@ export function ivLoadReduce<B extends IvBar>(
       const src = ivSource(s.tf);
       const opened = s.opened ? s : { ...s, opened: true };
       if (opened.inflight || opened.error) return none(opened);
-      if (covers(opened.entries[src], a.at ?? null)) return none(opened);
+      // 読み済みなら要求しない（週足・月足で本数が足りなければ左を続けて読む）
+      if (covers(opened.entries[src], a.at ?? null)) return issueFill(opened) ?? none(opened);
       return issueAt(opened, src, a.at ?? null);
     }
     case 'refresh': {
@@ -293,7 +337,11 @@ export function ivLoadReduce<B extends IvBar>(
       if (!next.opened || next.inflight) return { state: next, request: null, abort };
       const at = a.at ?? null;
       // 見ていた時間が読み済みの外（右端が見えていたなら、右端まで読んでいない）なら、その時間の 1 回分
-      if (covers(next.entries[src], at)) return { state: next, request: null, abort };
+      if (covers(next.entries[src], at)) {
+        // 週足・月足で本数が足りなければ左を続けて読む（日足を読み済みで足りていれば要求なし）
+        const fill = issueFill(next);
+        return fill ? { ...fill, abort } : { state: next, request: null, abort };
+      }
       return { ...issueAt(next, src, at), abort };
     }
     case 'edge': {
@@ -340,6 +388,8 @@ export function ivLoadReduce<B extends IvBar>(
         const range = ivLeftRange(entry, f.src);
         if (range) return issue(next, f.src, 'left', range);
       }
+      // 週足・月足で本数が足りなければ続けて左を読む（今の足の読み込みのときだけ）
+      if (f.src === ivSource(next.tf)) return issueFill(next) ?? none(next);
       return none(next);
     }
     case 'failed': {
@@ -364,6 +414,28 @@ export function ivLoadReduce<B extends IvBar>(
 /** 右端の足が進行中か（右端まで読んであり、表の最後の行が最後の右端の応答から IV_PROGRESS_SECONDS 以内） */
 export function ivInProgress(e: IvEntry | null): boolean {
   return !!e && e.rightLoaded && e.lastAt !== null && e.end - e.lastAt < IV_PROGRESS_SECONDS;
+}
+
+/**
+ * 右端の足が確定前か（#436）: ivInProgress に加え、週足・月足では、今（e.end = サーバーの now）の取引日が表の最後の行の
+ * 取引日と同じ週 / 月にあり、その週 / 月に表の最後の行の取引日より後の取引日が残っていれば確定前（週 / 月の途中の週末も
+ * 確定前。取り込みが止まって週 / 月が替わっていれば確定とみなす）
+ */
+export function ivBarsInProgress(
+  e: IvEntry | null,
+  tf: IvTf,
+  nonTradingDays: ReadonlySet<string>,
+): boolean {
+  if (ivInProgress(e)) return true;
+  if (!e || !isIvPeriodTf(tf) || !e.rightLoaded || e.lastAt === null) return false;
+  const last = ivTradingDayStart(e.lastAt, nonTradingDays);
+  const p = ivPeriodStart(last, tf);
+  if (ivPeriodStart(ivTradingDayStart(e.end, nonTradingDays), tf) !== p) return false;
+  const end = jstDayIndex(ivNextPeriodStart(last, tf));
+  for (let d = jstDayIndex(last) + 1; d < end; d++) {
+    if (isIvTradingDay(d, nonTradingDays)) return true;
+  }
+  return false;
 }
 
 /** 今の足の読み済み（無ければ null）・読み中の側・失敗の側 */

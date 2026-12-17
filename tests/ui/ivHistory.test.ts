@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { IvBar } from '../../data';
-import { ZERO_SCENARIO } from '../../model';
+import { resampleWeekly, ZERO_SCENARIO } from '../../model';
+import { synthTechnicalsData } from '../../scripts/synthFutBars';
+import { techBars } from '../../ui/view/aiTechnicals';
 import { fmtNum } from '../../ui/view/format';
 import {
   barsForTf,
@@ -16,6 +18,7 @@ import {
   ivCrosshair,
   ivCursorBar,
   ivCursorShown,
+  ivFollowViewport,
   ivFullDomain,
   ivIndexAt,
   ivKeepOf,
@@ -26,6 +29,7 @@ import {
   ivScenarioLevel,
   ivSource,
   ivSourceNote,
+  ivTimeText,
   ivTradingDayStart,
   jstDayIndex,
   lineSegments,
@@ -34,6 +38,7 @@ import {
   resolveIvViewport,
   sessionMinutesBetween,
 } from '../../ui/view/ivHistory';
+import { type IvEntry, ivBarsInProgress, ivInProgress } from '../../ui/view/ivLoad';
 import { fixture } from '../support/fixtures';
 import { barsAt, everyStep, jst } from '../support/synthIv';
 
@@ -50,24 +55,26 @@ const segOf = (list: string[], tf: Parameters<typeof lineSegments>[1]) =>
   lineSegments(barsAt(times(list)), tf, NTD);
 
 describe('足・形の一覧と足の共有', () => {
-  it('足は 1分 5分 15分 1時間 4時間 日足（aria-label に全文）、形はローソク / 線', () => {
-    expect(IV_TFS.map((t) => [t.value, t.text, t.label])).toEqual([
-      ['1m', '1分', '1 分足'],
-      ['5m', '5分', '5 分足'],
-      ['15m', '15分', '15 分足'],
-      ['1h', '1時間', '1 時間足'],
-      ['4h', '4時間', '4 時間足（立会に合わせる）'],
-      ['1d', '日足', '日足'],
+  it('足は 1分 5分 15分 1時間 4時間 日足 週足 月足（aria-label に全文・狭い枠の短い字）、形はローソク / 線', () => {
+    expect(IV_TFS.map((t) => t.value)).toEqual(['1m', '5m', '15m', '1h', '4h', '1d', '1w', '1M']);
+    expect(IV_TFS.map((t) => [t.value, t.text, t.label, t.short])).toEqual([
+      ['1m', '1分', '1 分足', undefined],
+      ['5m', '5分', '5 分足', undefined],
+      ['15m', '15分', '15 分足', undefined],
+      ['1h', '1時間', '1 時間足', undefined],
+      ['4h', '4時間', '4 時間足（立会に合わせる）', undefined],
+      ['1d', '日足', '日足', '日'],
+      ['1w', '週足', '週足', '週'],
+      ['1M', '月足', '月足', '月'],
     ]);
     expect(IV_MODES.map((m) => m.value)).toEqual(['candle', 'line']);
-    expect(['1m', '5m', '15m', '1h', '4h', '1d'].map((t) => ivSource(t as never))).toEqual([
-      '1m',
-      '1m',
-      '1m',
-      '1h',
-      '1h',
-      '1d',
-    ]);
+    expect(
+      ['1m', '5m', '15m', '1h', '4h', '1d', '1w', '1M'].map((t) => ivSource(t as never)),
+    ).toEqual(['1m', '1m', '1m', '1h', '1h', '1d', '1d', '1d']);
+    expect(ivSource('1w')).toBe('1d');
+    expect(ivSource('1M')).toBe('1d');
+    expect(IV_INITIAL_BARS['1w']).toBe(100);
+    expect(IV_INITIAL_BARS['1M']).toBe(60);
   });
 });
 
@@ -441,6 +448,8 @@ describe('ivChartModel（描画の座標）', () => {
       '1h': 3600,
       '4h': 14400,
       '1d': 86400,
+      '1w': 7 * 86400,
+      '1M': 31 * 86400,
     });
   });
 });
@@ -864,5 +873,236 @@ describe('ivSourceNote（#412 C3）', () => {
     );
     expect(ivSourceNote([{ kind: 'jscc_date' }, { kind: 'calendar_sq' }])).toBeNull();
     expect(ivSourceNote([])).toBeNull();
+  });
+});
+
+/** #436: 週足・月足。日足は取引日（土日と NTD 以外）の 00:00 JST。値は架空 */
+const tradingDays = (from: string, to: string, ntd: ReadonlySet<string> = NTD): number[] => {
+  const out: number[] = [];
+  for (
+    let d = jstDayIndex(jst(`${from}T00:00`)), e = jstDayIndex(jst(`${to}T00:00`));
+    d <= e;
+    d++
+  ) {
+    if (isIvTradingDay(d, ntd)) out.push(d * 86400 - 9 * 3600);
+  }
+  return out;
+};
+const day = (d: string) => jst(`${d}T00:00`);
+const entryOf = (over: Partial<IvEntry>): IvEntry => ({
+  bars: [],
+  start: 0,
+  end: 0,
+  lastAt: null,
+  rightLoaded: true,
+  leftDone: false,
+  emptyLeft: 0,
+  ...over,
+});
+
+describe('#436: 週足・月足（日足を束ねる）', () => {
+  it('週足・月足の欠け: 取引日のある週 / 月が抜けたら切る・取引日の無い週（連休だけの週）では切らない', () => {
+    // 週足: 10-05 の週・10-13（月曜 10-12 の週の火曜）は隣、10-19 の週が抜けて 10-26 の週は切る
+    expect(segOf(['2026-10-05T00:00', '2026-10-13T00:00', '2026-10-26T00:00'], '1w')).toEqual([
+      [0, 1],
+      [2, 2],
+    ]);
+    // 2026-11-16〜20 が全部休業日の週（架空の連休）は抜けても切らない
+    const holidays = new Set([
+      ...NTD,
+      '2026-11-16',
+      '2026-11-17',
+      '2026-11-18',
+      '2026-11-19',
+      '2026-11-20',
+    ]);
+    const wk = barsAt(times(['2026-11-09T00:00', '2026-11-24T00:00']));
+    expect(lineSegments(wk, '1w', holidays)).toEqual([[0, 1]]);
+    expect(lineSegments(wk, '1w', NTD)).toEqual([
+      [0, 0],
+      [1, 1],
+    ]);
+    // 月足: 8 月・9 月は隣、10 月が抜けて 11 月は切る
+    expect(segOf(['2026-08-03T00:00', '2026-09-01T00:00', '2026-11-02T00:00'], '1M')).toEqual([
+      [0, 1],
+      [2, 2],
+    ]);
+    // 足が 1 本の週 / 月どうし（月曜祝日の火曜の t）でも隣なら切らない
+    expect(segOf(['2026-09-28T00:00', '2026-10-01T00:00'], '1M')).toEqual([[0, 1]]);
+  });
+
+  it('週足・月足の今の 1 点: 同じ週 / 月なら最後の足、次の週 / 月なら右に 1 本（夜間は次の取引日で決める）', () => {
+    const now = (t: number) => ({ t, iv: 21.5, method: 'm1' as const });
+    // 週足: 最後の足 = 2026-11-09 の週（t = 11-09）。金曜 14:00 は同じ週、金曜 17:30（夜間 = 月曜 11-16 の取引日）は右
+    const wk = barsAt(times(['2026-11-02T00:00', '2026-11-09T00:00']));
+    expect(ivNowPoint(now(jst('2026-11-13T14:00')), wk, '1w', null, NTD)?.index).toBe(1);
+    expect(ivNowPoint(now(jst('2026-11-13T17:30')), wk, '1w', null, NTD)?.index).toBe(2);
+    // 土曜の未明も次の取引日（月曜）
+    expect(ivNowPoint(now(jst('2026-11-14T03:00')), wk, '1w', null, NTD)?.index).toBe(2);
+    // 足の t が週の最初の取引日（火曜）でも、同じ週の月曜の板は同じ足（足の t と比べない）
+    const tue = barsAt(times(['2026-10-13T00:00']));
+    expect(ivNowPoint(now(jst('2026-10-16T10:00')), tue, '1w', null, NTD)?.index).toBe(0);
+    // 月足: 最後の足 = 11 月（t = 11-02）。11-30（月）14:00 は同じ月、17:30 は 12-01 の取引日で右
+    const mo = barsAt(times(['2026-10-01T00:00', '2026-11-02T00:00']));
+    expect(ivNowPoint(now(jst('2026-11-30T14:00')), mo, '1M', null, NTD)?.index).toBe(1);
+    expect(ivNowPoint(now(jst('2026-11-30T17:30')), mo, '1M', null, NTD)?.index).toBe(2);
+  });
+
+  it('週足・月足の確定前: 週 / 月の途中の週末も確定前・週 / 月の最後の取引日の後は確定', () => {
+    // 週の途中（水曜の日中の後、表は 5 時間止まっている = ivInProgress は false）: 木・金が残るので確定前
+    const mid = entryOf({ lastAt: jst('2026-11-11T15:00'), end: jst('2026-11-11T20:00') });
+    expect(ivInProgress(mid)).toBe(false);
+    expect(ivBarsInProgress(mid, '1w', NTD)).toBe(true);
+    expect(ivBarsInProgress(mid, '1d', NTD)).toBe(false);
+    // 月の途中の週末（土曜未明まで = 月曜 11-16 の取引日、今は日曜）: 月足は確定前
+    const weekend = entryOf({ lastAt: jst('2026-11-14T05:00'), end: jst('2026-11-15T12:00') });
+    expect(ivBarsInProgress(weekend, '1M', NTD)).toBe(true);
+    expect(ivBarsInProgress(weekend, '1w', NTD)).toBe(true);
+    // 週の最後の取引日（金曜）の日中で止まり、今は土曜（次の取引日は翌週の月曜）: 週足は確定
+    const weekEnd = entryOf({ lastAt: jst('2026-11-13T15:00'), end: jst('2026-11-14T10:00') });
+    expect(ivBarsInProgress(weekEnd, '1w', NTD)).toBe(false);
+    // 同じ時刻でも月足は 11 月の途中なので確定前
+    expect(ivBarsInProgress(weekEnd, '1M', NTD)).toBe(true);
+    // 月の最後の取引日（11-30）の日中で止まり、今は 12-01 の取引日: 月足は確定
+    const monthEnd = entryOf({ lastAt: jst('2026-11-30T15:00'), end: jst('2026-11-30T22:00') });
+    expect(ivBarsInProgress(monthEnd, '1M', NTD)).toBe(false);
+    // 取り込みが何週も止まっている: 古い月を確定前にしない
+    const stale = entryOf({ lastAt: jst('2026-10-14T10:00'), end: jst('2026-11-20T10:00') });
+    expect(ivBarsInProgress(stale, '1M', NTD)).toBe(false);
+    expect(ivBarsInProgress(stale, '1w', NTD)).toBe(false);
+    // 右端まで読んでいない・表が空なら確定前にしない。表の作り直しの中（3 時間以内）は今と同じく確定前
+    expect(ivBarsInProgress({ ...mid, rightLoaded: false }, '1w', NTD)).toBe(false);
+    expect(ivBarsInProgress({ ...mid, lastAt: null }, '1w', NTD)).toBe(false);
+    expect(ivBarsInProgress(null, '1w', NTD)).toBe(false);
+    const fresh = entryOf({ lastAt: jst('2026-11-13T15:00'), end: jst('2026-11-13T16:00') });
+    expect(ivBarsInProgress(fresh, '1w', NTD)).toBe(true);
+  });
+
+  it('週足・月足の読み取りの時刻: 週足 YYYY/MM/DD・月足 YYYY/MM', () => {
+    expect(ivTimeText(jst('2026-10-13T00:00'), '1w')).toBe('2026/10/13');
+    expect(ivTimeText(jst('2026-11-02T00:00'), '1M')).toBe('2026/11');
+    expect(ivTimeText(jst('2027-01-04T00:00'), '1M')).toBe('2027/01');
+    const wk = barsAt(times(['2026-11-02T00:00', '2026-11-09T00:00']));
+    expect(ivReadout(wk, '1w', null, false).time).toBe('2026/11/09');
+    expect(ivReadout(wk, '1M', 0, false).time).toBe('2026/11');
+  });
+
+  it('週足・月足の横軸の目盛りが 1 本以上出る（幅 360px・初期表示）', () => {
+    const daily = barsAt(tradingDays('2019-01-01', '2026-12-16'), 11);
+    for (const tf of ['1w', '1M'] as const) {
+      const bars = barsForTf(daily, tf);
+      expect(bars.length).toBeGreaterThan(IV_INITIAL_BARS[tf]);
+      const m = ivChartModel({
+        bars,
+        tf,
+        mode: 'candle',
+        viewport: resolveIvViewport(bars, tf, null, null, 10),
+        segments: lineSegments(bars, tf, NTD),
+        width: 360,
+        height: 200,
+        rightLoaded: true,
+      });
+      expect(m.xTicks.length).toBeGreaterThanOrEqual(1);
+      expect(m.xTicks.every((t) => /^\d{4}$|^\d{1,2}月$/.test(t.label))).toBe(true);
+      // 目盛りは重ならない
+      for (let i = 1; i < m.xTicks.length; i++) {
+        expect((m.xTicks[i]?.x ?? 0) - (m.xTicks[i - 1]?.x ?? 0)).toBeGreaterThan(20);
+      }
+    }
+    // 少ない本数（合成の dev のデータ 約 20 か月の月足）でも出る
+    const short = barsForTf(barsAt(tradingDays('2025-04-01', '2026-12-16'), 12), '1M');
+    const ms = ivChartModel({
+      bars: short,
+      tf: '1M',
+      mode: 'line',
+      viewport: resolveIvViewport(short, '1M', null, null),
+      segments: lineSegments(short, '1M', NTD),
+      width: 360,
+      height: 200,
+      rightLoaded: true,
+    });
+    expect(ms.xTicks.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('日足 → 週足 → 月足 → 日足の切替で見ていた時間の範囲を保つ', () => {
+    const daily = barsAt(tradingDays('2021-01-04', '2026-12-16'), 13);
+    // 日足で 2024-03-13（水）〜 2025-09-17（水）を見ていた（月足でも 19 本 = 最小の幅 10 本より広い）
+    const i0 = daily.findIndex((b) => b.t === day('2024-03-13'));
+    const i1 = daily.findIndex((b) => b.t === day('2025-09-17'));
+    const keepD = ivKeepOf(daily, [i0 - 0.5, i1 + 0.5], '1d');
+    expect(keepD).toEqual({ from: day('2024-03-13'), to: day('2025-09-17'), right: false });
+    // → 週足: 2024-03-11 の週 〜 2025-09-15 の週
+    const wk = barsForTf(daily, '1w');
+    const vw = resolveIvViewport(wk, '1w', null, keepD);
+    expect((wk[Math.ceil(vw[0])] as IvBar).t).toBe(day('2024-03-11'));
+    expect((wk[Math.floor(vw[1])] as IvBar).t).toBe(day('2025-09-15'));
+    // 週足の控えの to は最後の週の終わり（日曜 23:59:59）
+    const keepW = ivKeepOf(wk, vw, '1w');
+    expect(keepW).toEqual({ from: day('2024-03-11'), to: day('2025-09-22') - 1, right: false });
+    // → 月足: 2024-03 〜 2025-09
+    const mo = barsForTf(daily, '1M');
+    const vm = resolveIvViewport(mo, '1M', null, keepW);
+    expect(ivTimeText((mo[Math.ceil(vm[0])] as IvBar).t, '1M')).toBe('2024/03');
+    expect(ivTimeText((mo[Math.floor(vm[1])] as IvBar).t, '1M')).toBe('2025/09');
+    // → 日足: 3 月の最初の取引日 〜 9 月の最後の取引日（元の範囲を含む）
+    const keepM = ivKeepOf(mo, vm, '1M');
+    const vd = resolveIvViewport(daily, '1d', null, keepM);
+    expect((daily[Math.ceil(vd[0])] as IvBar).t).toBe(day('2024-03-01'));
+    expect((daily[Math.floor(vd[1])] as IvBar).t).toBe(day('2025-09-30'));
+    // 右端が見えていたら、どの足でも右端
+    const right = ivKeepOf(daily, [daily.length - 50, daily.length + 2], '1d');
+    for (const [bars, tf] of [
+      [wk, '1w'],
+      [mo, '1M'],
+    ] as const) {
+      const v = resolveIvViewport(bars, tf, null, right);
+      expect(v[1]).toBe(ivFullDomain(bars.length)[1]);
+    }
+  });
+
+  it('左端の欠けた週 / 月を出さない（読み済みの始まりが週 / 月の途中）・左が終わっていれば出す', () => {
+    const daily = barsAt(tradingDays('2026-01-07', '2026-12-16'), 14);
+    // 読み済みの始まり = 2026-01-07（水）09:00 JST（UTC 0 時）: 1 月 5 日の週・1 月は欠けている
+    const start = Date.UTC(2026, 0, 7) / 1000;
+    expect(barsForTf(daily, '1w', start)[0]?.t).toBe(day('2026-01-12'));
+    expect(barsForTf(daily, '1M', start)[0]?.t).toBe(day('2026-02-02'));
+    // 左が終わっていれば（completeFrom = −∞）データの始まりの週 / 月も出す
+    expect(barsForTf(daily, '1w')[0]?.t).toBe(day('2026-01-07'));
+    expect(barsForTf(daily, '1M')[0]?.t).toBe(day('2026-01-07'));
+    // 週の始まり（月曜 00:00 JST）より前から読んでいれば、その週は欠けていない
+    const sunday = Date.UTC(2026, 0, 11) / 1000;
+    const fromMon = barsAt(tradingDays('2026-01-12', '2026-03-31'), 15);
+    expect(barsForTf(fromMon, '1w', sunday)[0]?.t).toBe(day('2026-01-12'));
+    // 他の足では completeFrom を使わない
+    expect(barsForTf(daily, '1d', start)).toBe(daily);
+  });
+
+  it('左を読み足しても週足の表示範囲が飛ばない（境の週の足の t が変わらない）', () => {
+    const all = barsAt(tradingDays('2025-01-06', '2026-12-16'), 16);
+    const s1 = Date.UTC(2025, 11, 17) / 1000; // 2025-12-17（水）から読んだ
+    const s2 = Date.UTC(2024, 11, 17) / 1000; // 左の 1 回分を足した
+    const prev = barsForTf(
+      all.filter((b) => b.t >= s1),
+      '1w',
+      s1,
+    );
+    const next = barsForTf(all, '1w', s2);
+    const vp: [number, number] = [2, 30];
+    const f = ivFollowViewport(prev, next, vp);
+    expect(f).not.toBeNull();
+    expect((next[Math.ceil(f?.[0] ?? 0)] as IvBar).t).toBe((prev[Math.ceil(vp[0])] as IvBar).t);
+    // 左端の欠けた週を捨てないと、境の週の t（水曜 → 月曜）が変わって共通の時刻が無く初期表示に飛ぶ
+    const raw = barsForTf(
+      all.filter((b) => b.t >= s1),
+      '1w',
+    );
+    expect(ivFollowViewport(raw, barsForTf(all, '1w'), vp)).toBeNull();
+  });
+
+  it('同じ日足から作った画面の週足と technicals の週足の足が一致する', () => {
+    const data = synthTechnicalsData();
+    // 画面: 左が終わった（completeFrom = −∞）日足を週足にする = AI のツールと同じ model/bars.ts の resampleWeekly
+    expect(barsForTf(data.daily, '1w')).toEqual(techBars(data, 'weekly'));
+    expect(barsForTf(data.daily, '1w')).toEqual(resampleWeekly(data.daily));
   });
 });

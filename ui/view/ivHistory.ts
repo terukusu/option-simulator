@@ -1,8 +1,10 @@
 /**
  * IV 推移（ATM IV の 30 日固定 = iv30。#79、docs/ui-redesign.md §4.7）の表示モデル（純関数。Preact に依存しない）。
  *
- * - 足: 1 分・5 分・15 分・1 時間（既定）・4 時間・日足。5 分・15 分は 1 分の読み込みから束ねる（resampleBars）。4 時間は
- *   1 時間の読み込みを立会に合わせて束ねる（model/bars.ts の resample4h: 08・12・17・21・01 時に始まる 1 取引日 5 本。#200）
+ * - 足: 1 分・5 分・15 分・1 時間（既定）・4 時間・日足・週足・月足。5 分・15 分は 1 分の読み込みから束ねる（resampleBars）。
+ *   4 時間は 1 時間の読み込みを立会に合わせて束ねる（model/bars.ts の resample4h: 08・12・17・21・01 時に始まる 1 取引日
+ *   5 本。#200）。週足・月足は日足の読み込みを取引日の JST の月曜始まりの週 / 暦月で束ねる（resampleWeekly・
+ *   resampleMonthly。#436）。読み済みの左端が週 / 月の途中なら、その週 / 月の足は出さない（barsForTf の completeFrom）
  * - 横軸は足の index（取引の無い時間・休日は詰まる）。表示範囲は index の Domain（ui/chart/scale.ts の規則で拡大・パン）
  * - 欠けで線を切る（lineSegments）: 隣り合う足の間の立会の時間が max(足の長さ, 30 分) 以上なら分ける。立会は
  *   日中 08:45〜15:45・夜間 17:00〜翌 06:00（JST）で、その日（夜間は始まる日）が取引日のときだけ数える。日足は間に
@@ -24,36 +26,48 @@ import {
   type CmMethod,
   constantMaturityIv,
   fourHourStart,
+  monthStart,
   resample4h,
+  resampleMonthly,
+  resampleWeekly,
   type Scenario,
   SIGMA_MIN,
   sigmaAt,
+  weekStart,
 } from '../../model';
 import { clampViewport, type Domain, linear, niceTicks, padDomain } from '../chart/scale';
 import { DASH, fmtNum } from './format';
 
-export type IvTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
+export type IvTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M';
 export type IvMode = 'candle' | 'line';
 
-/** 足の切替（ツールの行の Seg。文字は短く、aria-label に全文） */
-export const IV_TFS: readonly { value: IvTf; text: string; label: string }[] = [
+/**
+ * 足の切替（ツールの行の Seg。文字は短く、aria-label に全文）。short = パネルの幅が 520px 未満のときの字（#436。
+ * ツールの行を 1 行に収める）
+ */
+export const IV_TFS: readonly { value: IvTf; text: string; label: string; short?: string }[] = [
   { value: '1m', text: '1分', label: '1 分足' },
   { value: '5m', text: '5分', label: '5 分足' },
   { value: '15m', text: '15分', label: '15 分足' },
   { value: '1h', text: '1時間', label: '1 時間足' },
   { value: '4h', text: '4時間', label: '4 時間足（立会に合わせる）' },
-  { value: '1d', text: '日足', label: '日足' },
+  { value: '1d', text: '日足', label: '日足', short: '日' },
+  { value: '1w', text: '週足', label: '週足', short: '週' },
+  { value: '1M', text: '月足', label: '月足', short: '月' },
 ];
 export const IV_DEFAULT_TF: IvTf = '1h';
 
-/** 表示の形（既定はローソク足。オーナー判断 5） */
+/** 表示の形（既定はローソク足。オーナー判断 5。狭い枠の記号は ui/next/market/IvPlot.tsx の IV_MODE_OPTIONS） */
 export const IV_MODES: readonly { value: IvMode; text: string; label: string }[] = [
   { value: 'candle', text: 'ローソク', label: 'ローソク足' },
   { value: 'line', text: '線', label: '折れ線' },
 ];
 export const IV_DEFAULT_MODE: IvMode = 'candle';
 
-/** 足の長さ（秒。4 時間足は名目。夜間の最後の足は 5 時間 = model/bars.ts の fourHourStart） */
+/**
+ * 足の長さ（秒。4 時間足は名目。夜間の最後の足は 5 時間 = model/bars.ts の fourHourStart）。週足・月足は名目（7 日・31 日）で、
+ * 横軸の目盛りの規則を選ぶのにだけ使う（欠け・今の 1 点・足の切替の範囲・確定前は ivPeriodStart で決める）
+ */
 export const IV_TF_SECONDS: Record<IvTf, number> = {
   '1m': 60,
   '5m': 300,
@@ -61,11 +75,33 @@ export const IV_TF_SECONDS: Record<IvTf, number> = {
   '1h': 3600,
   '4h': 14400,
   '1d': 86400,
+  '1w': 7 * 86400,
+  '1M': 31 * 86400,
 };
 
-/** その足を作るためにサーバーから読む足（5 分・15 分は 1 分、4 時間は 1 時間を共有する） */
+/** その足を作るためにサーバーから読む足（5 分・15 分は 1 分、4 時間は 1 時間、週足・月足は日足を共有する） */
 export function ivSource(tf: IvTf): AtmIvSource {
-  return tf === '5m' || tf === '15m' ? '1m' : tf === '4h' ? '1h' : tf;
+  if (tf === '5m' || tf === '15m') return '1m';
+  if (tf === '4h') return '1h';
+  if (tf === '1w' || tf === '1M') return '1d';
+  return tf;
+}
+
+/** 週足・月足（日足を束ねる足。区切りは ivPeriodStart） */
+export function isIvPeriodTf(tf: IvTf): tf is '1w' | '1M' {
+  return tf === '1w' || tf === '1M';
+}
+
+/** t（UNIX 秒）が属する週（JST の月曜 00:00）/ 月（JST の 1 日 00:00）の始まり。週足・月足のときだけ使う */
+export function ivPeriodStart(t: number, tf: '1w' | '1M'): number {
+  return tf === '1M' ? monthStart(t) : weekStart(t);
+}
+
+/** t が属する週 / 月の次の週 / 月の始まり（UNIX 秒） */
+export function ivNextPeriodStart(t: number, tf: '1w' | '1M'): number {
+  if (tf === '1w') return weekStart(t) + 7 * DAY_S;
+  const p = jstParts(t);
+  return Date.UTC(p.y, p.m, 1) / 1000 - JST_S;
 }
 
 /** 初期表示の本数（ビューアーの initialBars）。右に IV_RIGHT_OFFSET 本の余白 */
@@ -76,6 +112,8 @@ export const IV_INITIAL_BARS: Record<IvTf, number> = {
   '1h': 120,
   '4h': 120,
   '1d': 100,
+  '1w': 100,
+  '1M': 60,
 };
 export const IV_RIGHT_OFFSET = 3;
 /** 表示範囲の最小の幅（本） */
@@ -134,6 +172,14 @@ export function sessionMinutesBetween(
 
 /** 線を分けるか（a・b は隣り合う足。先物の限月交代では分けない = 期近のつなぎ足。#190） */
 function isGap(a: IvBar, b: IvBar, tf: IvTf, nonTradingDays: ReadonlySet<string>): boolean {
+  if (isIvPeriodTf(tf)) {
+    // 週足・月足: 間の週 / 月に取引日が 1 日でもあれば分ける（連休だけの週は分けない）
+    const end = jstDayIndex(ivPeriodStart(b.t, tf));
+    for (let d = jstDayIndex(ivNextPeriodStart(a.t, tf)); d < end; d++) {
+      if (isIvTradingDay(d, nonTradingDays)) return true;
+    }
+    return false;
+  }
   if (tf === '1d') {
     for (let d = jstDayIndex(a.t) + 1, end = jstDayIndex(b.t); d < end; d++) {
       if (isIvTradingDay(d, nonTradingDays)) return true;
@@ -189,8 +235,22 @@ export function resampleBars<B extends IvBar>(bars: readonly B[], seconds: numbe
   return out;
 }
 
-/** 読んだ足（ivSource の足）から表示する足を作る（4 時間足は立会に合わせる = model/bars.ts の resample4h。#200） */
-export function barsForTf<B extends IvBar>(bars: readonly B[], tf: IvTf): readonly B[] {
+/**
+ * 読んだ足（ivSource の足）から表示する足を作る（4 時間足は立会に合わせる = model/bars.ts の resample4h。#200）。
+ * 週足・月足（#436）は日足を resampleWeekly・resampleMonthly で束ね、始まり（ivPeriodStart）が completeFrom（読み済みの
+ * 左端。左が終わっていれば −∞）より前の足 = 日足が欠けた週 / 月を先頭から捨てる（他の足では completeFrom を使わない）
+ */
+export function barsForTf<B extends IvBar>(
+  bars: readonly B[],
+  tf: IvTf,
+  completeFrom = Number.NEGATIVE_INFINITY,
+): readonly B[] {
+  if (isIvPeriodTf(tf)) {
+    const out = tf === '1w' ? resampleWeekly(bars) : resampleMonthly(bars);
+    let k = 0;
+    while (k < out.length && ivPeriodStart((out[k] as B).t, tf) < completeFrom) k++;
+    return k === 0 ? out : out.slice(k);
+  }
   if (tf === '4h') return resample4h(bars);
   return tf === '5m' || tf === '15m' ? resampleBars(bars, IV_TF_SECONDS[tf]) : bars;
 }
@@ -228,15 +288,19 @@ export interface IvKeep {
   right: boolean;
 }
 
-/** 今の表示範囲の時刻（足の切替の前に取る）。足が 0 本なら null */
-export function ivKeepOf(bars: readonly IvBar[], viewport: Domain): IvKeep | null {
+/**
+ * 今の表示範囲の時刻（足の切替の前に取る）。足が 0 本なら null。週足・月足（tf）の to は最後の足の週 / 月の終わり
+ * （週足 → 日足で最後の週の残りの日を落とさない）
+ */
+export function ivKeepOf(bars: readonly IvBar[], viewport: Domain, tf?: IvTf): IvKeep | null {
   const n = bars.length;
   if (n === 0) return null;
   const i0 = Math.min(Math.max(Math.ceil(viewport[0]), 0), n - 1);
   const i1 = Math.min(Math.max(Math.floor(viewport[1]), 0), n - 1);
   const a = bars[Math.min(i0, i1)] as IvBar;
   const b = bars[Math.max(i0, i1)] as IvBar;
-  return { from: a.t, to: b.t, right: viewport[1] >= n - 1 };
+  const to = tf && isIvPeriodTf(tf) ? ivNextPeriodStart(b.t, tf) - 1 : b.t;
+  return { from: a.t, to, right: viewport[1] >= n - 1 };
 }
 
 /** t 以上の最初の index（無ければ n） */
@@ -267,9 +331,10 @@ export function resolveIvViewport(
   const minWidth = Math.min(IV_MIN_BARS, full[1] - full[0]);
   if (viewport) return clampViewport(viewport, full, minWidth);
   if (keep && n > 0) {
-    const sec = IV_TF_SECONDS[tf];
-    // from を含む足から、to 以下の最後の足まで
-    const lo = lowerBound(bars, keep.from - sec + 1);
+    // from を含む足から、to 以下の最後の足まで（週足・月足は足の t が週 / 月の途中なので週 / 月の始まりで探す）
+    const lo = isIvPeriodTf(tf)
+      ? lowerBound(bars, ivPeriodStart(keep.from, tf))
+      : lowerBound(bars, keep.from - IV_TF_SECONDS[tf] + 1);
     const hi = lowerBound(bars, keep.to + 1) - 1;
     if (lo <= hi && lo < n && hi >= 0) {
       // 右端が見えていたなら右端に付ける（IV 推移 ⇄ 先物の切替で、相手の最後の足が少し古くても最新まで見せる。#190）
@@ -359,6 +424,12 @@ export function ivNowPoint(
   const n = bars.length;
   if (!now || n === 0) return null;
   if (lastAt !== null && !(now.t > lastAt)) return null;
+  const lastT = (bars[n - 1] as IvBar).t;
+  if (isIvPeriodTf(tf)) {
+    // 週足・月足: 今の取引日（夜間は次の取引日）の週 / 月が最後の足と同じならその足（足の t は週 / 月の最初の取引日）
+    const p = ivPeriodStart(ivTradingDayStart(now.t, nonTradingDays), tf);
+    return { index: p <= ivPeriodStart(lastT, tf) ? n - 1 : n, iv: now.iv };
+  }
   const sec = IV_TF_SECONDS[tf];
   const bucket =
     tf === '1d'
@@ -366,7 +437,7 @@ export function ivNowPoint(
       : tf === '4h'
         ? fourHourStart(now.t)
         : Math.floor(now.t / sec) * sec;
-  return { index: bucket <= (bars[n - 1] as IvBar).t ? n - 1 : n, iv: now.iv };
+  return { index: bucket <= lastT ? n - 1 : n, iv: now.iv };
 }
 
 /**
@@ -408,10 +479,11 @@ function jstParts(t: number) {
   };
 }
 
-/** 読み取りの時刻（日足は日付、それ以外は 月/日 時:分） */
+/** 読み取りの時刻（日足・週足は日付 = 週足は週の最初の取引日、月足は 年/月、それ以外は 月/日 時:分） */
 export function ivTimeText(t: number, tf: IvTf): string {
   const p = jstParts(t);
-  if (tf === '1d') return `${p.y}/${pad2(p.m)}/${pad2(p.d)}`;
+  if (tf === '1M') return `${p.y}/${pad2(p.m)}`;
+  if (tf === '1d' || tf === '1w') return `${p.y}/${pad2(p.m)}/${pad2(p.d)}`;
   return `${pad2(p.m)}/${pad2(p.d)} ${pad2(p.hh)}:${pad2(p.mm)}`;
 }
 
@@ -494,8 +566,10 @@ const TICK_RULES: readonly TickRule[] = [
     key: (t: number) => Math.floor((jstDayIndex(t) + 3) / 7),
     label: (t: number) => md(t),
   },
-  ...[1, 3, 6].map((step) => ({ maxTf: DAY_S, key: monthKey(step), label: monthLabel })),
-  { maxTf: DAY_S, key: monthKey(12), label: (t: number) => `${jstParts(t).y}` },
+  // 月の区切りは週足まで、3 か月・6 か月・年は月足まで（#436。週足・月足の名目の長さ = IV_TF_SECONDS）
+  { maxTf: 7 * DAY_S, key: monthKey(1), label: monthLabel },
+  ...[3, 6].map((step) => ({ maxTf: 31 * DAY_S, key: monthKey(step), label: monthLabel })),
+  { maxTf: 31 * DAY_S, key: monthKey(12), label: (t: number) => `${jstParts(t).y}` },
 ];
 
 /** 目盛りのラベルの推定幅（px。10.5px の等幅の数字 ≈ 6.3px、全角 ≈ 10.5px）。損益グラフの十字線の札も使う（#201） */

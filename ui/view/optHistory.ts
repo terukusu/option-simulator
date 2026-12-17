@@ -8,10 +8,11 @@
  * - 気配の無い足（約定だけ）は足の並びに残し（約定の点・読み取りのため）、ローソク・帯・気配の IV の線は描かずに切る
  *   （optPlotBars の skip・optSegments）。逆転した気配はサーバー（api/src/simulator_api/option_bars.py）が気配なしにする
  * - 値段は円（1 枚あたりの値段。乗数を掛けない）、IV は %（pt）。色は持たない（CSS のクラス名だけ）
+ * - 足: 1 時間足・日足（サーバーの足そのもの）と週足（#436。日足の応答を画面で束ねる = optResampleWeekly。要求のキーは 1d）
  */
 
 import type { IvBar, OptBar, OptionBarsKey, OptionBarsTf } from '../../data';
-import { type Holidays, lastTradingDay, type OptionType, type Side } from '../../model';
+import { type Holidays, lastTradingDay, type OptionType, type Side, weekStart } from '../../model';
 import { DASH, fmtNum, fmtSigned } from './format';
 import {
   fmtIvPt,
@@ -31,12 +32,70 @@ export interface OptTarget extends OptionBarsKey {
   entry?: { price: number; side: Side };
 }
 
-/** 足の切替（1 時間足・日足。サーバーが返す足そのもの） */
-export const OPT_TFS: readonly { value: OptionBarsTf; text: string; label: string }[] = [
+/** 画面の足（1 時間足・日足 = サーバーの足、週足 = 日足から束ねる。#436） */
+export type OptTf = OptionBarsTf | '1w';
+
+/** 足の切替（short = パネルの幅が 520px 未満のときの字。IV 推移と同じ） */
+export const OPT_TFS: readonly { value: OptTf; text: string; label: string; short?: string }[] = [
   { value: '1h', text: '1時間', label: '1 時間足' },
-  { value: '1d', text: '日足', label: '日足' },
+  { value: '1d', text: '日足', label: '日足', short: '日' },
+  { value: '1w', text: '週足', label: '週足', short: '週' },
 ];
-export const OPT_DEFAULT_TF: OptionBarsTf = '1h';
+export const OPT_DEFAULT_TF: OptTf = '1h';
+
+/** その足を作るためにサーバーから読む足（週足は日足を共有する） */
+export function optSource(tf: OptTf): OptionBarsTf {
+  return tf === '1w' ? '1d' : tf;
+}
+
+/**
+ * 日足 → 週足（#436。取引日の JST の月曜始まりの週 = model/bars.ts の weekStart。足の t は週の最初の日足の t）。
+ * サーバーの 1d の束ね（docs/design.md 7.1 の option_bars）と同じ規則: mid の始 = 週の最初の気配のある日足の始、高 / 安 =
+ * 気配のある日足の最大 / 最小、終・bid・ask・bid IV・ask IV = 週の最後の気配のある日足、約定と約定 IV = 週の最後の約定の
+ * ある日足（組で）。気配の無い日足（null）は混ぜない（安値を 0 にしない）。気配のある日足が無い週は気配の 8 つが null
+ */
+export function optResampleWeekly(daily: readonly OptBar[]): OptBar[] {
+  const out: OptBar[] = [];
+  let cur: OptBar | null = null;
+  let curKey = Number.NaN;
+  for (const b of daily) {
+    const k = weekStart(b.t);
+    if (!cur || k !== curKey) {
+      cur = {
+        t: b.t,
+        o: null,
+        h: null,
+        l: null,
+        c: null,
+        bid: null,
+        ask: null,
+        bidIv: null,
+        askIv: null,
+        trade: null,
+        tradeIv: null,
+      };
+      curKey = k;
+      out.push(cur);
+    }
+    if (optQuoted(b)) {
+      const h = b.h as number;
+      const l = b.l as number;
+      if (cur.o === null) cur.o = b.o;
+      cur.h = cur.h === null ? h : Math.max(cur.h, h);
+      cur.l = cur.l === null ? l : Math.min(cur.l, l);
+      cur.c = b.c;
+      cur.bid = b.bid;
+      cur.ask = b.ask;
+      cur.bidIv = b.bidIv;
+      cur.askIv = b.askIv;
+    }
+    if (b.trade !== null) {
+      cur.trade = b.trade;
+      cur.tradeIv = b.tradeIv;
+    }
+  }
+  return out;
+}
 
 /** 種別の短い字（見出し） */
 const TYPE_MARK: Record<OptionType, string> = { call: 'C', put: 'P' };
@@ -186,7 +245,7 @@ export function optPlotBars(bars: readonly OptBar[]): OptPlotBars {
 export function optSegments(
   bars: readonly IvBar[],
   skip: readonly boolean[],
-  tf: OptionBarsTf,
+  tf: OptTf,
   nonTradingDays: ReadonlySet<string>,
 ): [number, number][] {
   const out: [number, number][] = [];
@@ -264,7 +323,7 @@ export function optReadoutIndex(
 
 export function optReadout(
   bars: readonly OptBar[],
-  tf: OptionBarsTf,
+  tf: OptTf,
   index: number | null,
   target: OptTarget | null,
 ): OptReadout {

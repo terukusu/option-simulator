@@ -3,13 +3,14 @@
  * 規則は IV 推移・先物推移（useIvHistory）と同じ: 見えている（active）ときに、まだ読んでいないキー（銘柄 × 足）だけを
  * 1 回読む。自動では読み直さない（トップバーの [最新] でも読まない）。失敗は [再試行]、⟳ で読み直す。最近の
  * OPT_MEMO_SIZE キーをメモリに持つ（保存しない）。銘柄の一生を 1 回で読む（左右の追加読み込みは無い）。
- * 表示の形（ローソク / 線）と足はここに持つ（銘柄を替えても保つ。保存しない）。
+ * 表示の形（ローソク / 線）と足はここに持つ（銘柄を替えても保つ。保存しない）。週足（#436）は日足のキーを読む
+ * （optSource。サーバーへ週足を要求しない = 日足を読んであれば週足に替えても通信しない）。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { loadOptionBars, type OptionBarsData, type OptionBarsTf } from '../../data';
 import { IV_DEFAULT_MODE, type IvMode } from '../view/ivHistory';
-import { OPT_DEFAULT_TF, type OptTarget, optKey } from '../view/optHistory';
+import { OPT_DEFAULT_TF, type OptTarget, type OptTf, optKey, optSource } from '../view/optHistory';
 
 /** 1 キーの読み込み（loading の間も前の data を持つ = ⟳ の間は前の足を描く） */
 export interface OptEntry {
@@ -21,11 +22,12 @@ export interface OptEntry {
 export const OPT_MEMO_SIZE = 8;
 
 export interface OptionBarsCtl {
-  tf: OptionBarsTf;
+  /** 画面の足（週足は entry = 日足の読み込みを束ねて描く） */
+  tf: OptTf;
   mode: IvMode;
-  /** 今の銘柄 × 足の読み込み（まだ無ければ null） */
+  /** 今の銘柄 × 読む足（optSource）の読み込み（まだ無ければ null） */
   entry: OptEntry | null;
-  setTf: (tf: OptionBarsTf) => void;
+  setTf: (tf: OptTf) => void;
   setMode: (mode: IvMode) => void;
   retry: () => void;
   refresh: () => void;
@@ -40,7 +42,7 @@ export function useOptionBars(
   active: boolean,
   endpoint: string,
 ): OptionBarsCtl {
-  const [tf, setTfState] = useState<OptionBarsTf>(OPT_DEFAULT_TF);
+  const [tf, setTfState] = useState<OptTf>(OPT_DEFAULT_TF);
   const [mode, setMode] = useState<IvMode>(IV_DEFAULT_MODE);
   const [memo, setMemo] = useState<ReadonlyMap<string, OptEntry>>(() => new Map());
   const memoRef = useRef(memo);
@@ -91,13 +93,14 @@ export function useOptionBars(
     [put],
   );
 
-  const key = target ? optKey(target, tf) : null;
+  const src = optSource(tf);
+  const key = target ? optKey(target, src) : null;
   // 見えたら、まだ読んでいないキーだけを読む（失敗したキーは [再試行] まで読まない）
   useEffect(() => {
     if (!active || !target || key === null) return;
     if (memoRef.current.has(key)) return;
-    start(target, tf);
-  }, [active, target, tf, key, start]);
+    start(target, src);
+  }, [active, target, src, key, start]);
   useEffect(
     () => () => {
       for (const ac of inflight.current.values()) ac.abort();
@@ -108,13 +111,13 @@ export function useOptionBars(
 
   const targetRef = useRef(target);
   targetRef.current = target;
-  const tfRef = useRef(tf);
-  tfRef.current = tf;
+  const srcRef = useRef(src);
+  srcRef.current = src;
   const reload = useCallback(() => {
     const t = targetRef.current;
-    if (t) start(t, tfRef.current);
+    if (t) start(t, srcRef.current);
   }, [start]);
-  const setTf = useCallback((f: OptionBarsTf) => setTfState(f), []);
+  const setTf = useCallback((f: OptTf) => setTfState(f), []);
 
   return {
     tf,

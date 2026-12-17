@@ -11,6 +11,7 @@ import {
 } from '../../view/crosshair';
 import {
   IV_MIN_BARS,
+  IV_MODES,
   IV_PLOT_LABEL,
   type IvBand,
   type IvMarks,
@@ -24,7 +25,15 @@ import {
   ivIndexAt,
   ivKeyStep,
 } from '../../view/ivHistory';
+import type { IconName } from '../parts/Icon';
 import { useSize } from '../useSize';
+
+/**
+ * 表示の形の Seg の選択肢（#436。IV 推移・先物推移・銘柄の推移で共用）: 狭い枠（パネル < 520px）では記号（ローソク足・
+ * 折れ線）だけにする（CSS の .iv-tools .seg-short。読み上げ名は label の全文）
+ */
+const MODE_ICON: Record<IvMode, IconName> = { candle: 'candle', line: 'line' };
+export const IV_MODE_OPTIONS = IV_MODES.map((m) => ({ ...m, icon: MODE_ICON[m.value] }));
 
 export interface IvPlotProps {
   bars: readonly IvBar[];

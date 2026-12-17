@@ -45,6 +45,9 @@ describe('Icon（#292）', () => {
       'back',
     ];
     for (const n of want) expect(ICON_NAMES).toContain(n);
+    // #436: 推移の表示の形の Seg（狭い枠）の記号
+    expect(ICON_NAMES).toContain('candle');
+    expect(ICON_NAMES).toContain('line');
     expect(new Set(ICON_NAMES).size).toBe(ICON_NAMES.length);
   });
 

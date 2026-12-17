@@ -42,6 +42,7 @@ import {
   type IvLoadAction,
   type IvLoadState,
   type IvRequest,
+  ivCompleteFrom,
   ivLoadReduce,
 } from '../view/ivLoad';
 
@@ -56,7 +57,7 @@ export interface IvView {
 export interface IvHistoryCtl<B extends IvBar = IvBar> {
   load: IvLoadState<B>;
   view: IvView;
-  /** 今の足の表示する足（5 分・15 分は 1 分から束ねる） */
+  /** 今の足の表示する足（5 分・15 分は 1 分、週足・月足は日足から束ねる） */
   bars: readonly B[];
   /** 表示範囲（resolveIvViewport の結果） */
   viewport: Domain;
@@ -83,10 +84,10 @@ const INITIAL_VIEW: IvView = { mode: IV_DEFAULT_MODE, viewport: null, keep: null
 
 const EMPTY: readonly never[] = [];
 
-/** 今の足の表示する足（5 分・15 分は 1 分から束ねる） */
+/** 今の足の表示する足（5 分・15 分は 1 分、週足・月足は日足から束ねる。左端の欠けた週 / 月は出さない） */
 function shownBars<B extends IvBar>(s: IvLoadState<B>, tf: IvTf): readonly B[] {
   const e = s.entries[ivSource(tf)];
-  return e ? barsForTf(e.bars, tf) : EMPTY;
+  return e ? barsForTf(e.bars, tf, ivCompleteFrom(e)) : EMPTY;
 }
 
 const slackOf = <B extends IvBar>(s: IvLoadState<B>) => {
@@ -200,7 +201,7 @@ export function useBarHistory<B extends IvBar>(
     const bars = shownBars(s, s.tf);
     const keep =
       bars.length > 0
-        ? ivKeepOf(bars, resolveIvViewport(bars, s.tf, v.viewport, v.keep, slackOf(s)))
+        ? ivKeepOf(bars, resolveIvViewport(bars, s.tf, v.viewport, v.keep, slackOf(s)), s.tf)
         : v.keep;
     return { tf: s.tf, keep };
   }, []);
@@ -240,7 +241,10 @@ export function useBarHistory<B extends IvBar>(
 
   const tf = load.tf;
   const entry = load.entries[ivSource(tf)];
-  const bars = useMemo(() => (entry ? barsForTf(entry.bars, tf) : EMPTY), [entry, tf]);
+  const bars = useMemo(
+    () => (entry ? barsForTf(entry.bars, tf, ivCompleteFrom(entry)) : EMPTY),
+    [entry, tf],
+  );
   const leftSlack = entry && !entry.leftDone ? IV_LEFT_SLACK : 0;
   const viewport = useMemo(
     () => resolveIvViewport(bars, tf, view.viewport, view.keep, leftSlack),

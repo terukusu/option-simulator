@@ -12,7 +12,9 @@ import {
   optPlotBars,
   optReadout,
   optReadoutIndex,
+  optResampleWeekly,
   optSegments,
+  optSource,
   optTargetOfLeg,
   optTitle,
   optTradeIvMarks,
@@ -233,7 +235,7 @@ describe('銘柄・ボタンの名前', () => {
     expect(optOpenLabel('2026-11', 30000, 'call')).toBe(
       '2026-11 限 30,000 call の値段と IV の推移を開く',
     );
-    expect(OPT_TFS.map((t) => t.value)).toEqual(['1h', '1d']);
+    expect(OPT_TFS.map((t) => t.value)).toEqual(['1h', '1d', '1w']);
   });
 
   it('足の詳細: ラージの OP の足だけ（先物・取引最終日が求められない足は null）、建値を運ぶ', () => {
@@ -320,5 +322,97 @@ describe('開く所（ShellState.opt。reducer）', () => {
     expect(shellReduce(p1, { type: 'open', panel: 'board', tier: 'phone' }).opt).toBeUndefined();
     expect(shellReduce(p1, { type: 'grab', dy: 3 }).opt).toEqual(TARGET);
     expect(shellReduce(INITIAL_SHELL, { type: 'optClose' })).toBe(INITIAL_SHELL);
+  });
+});
+
+/** #436: 週足（日足の応答を画面で束ねる）。値は架空 */
+describe('#436: 銘柄の推移の週足', () => {
+  const day = (d: string) => Date.parse(`${d}T00:00:00+09:00`) / 1000;
+  const quoted = (t: number, o: number, h: number, l: number, c: number): OptBar => ({
+    t,
+    o,
+    h,
+    l,
+    c,
+    bid: c - 5,
+    ask: c + 5,
+    bidIv: 20 + c / 100,
+    askIv: 21 + c / 100,
+    trade: null,
+    tradeIv: null,
+  });
+  const noQuote = (t: number, trade: number | null, tradeIv: number | null): OptBar => ({
+    t,
+    o: null,
+    h: null,
+    l: null,
+    c: null,
+    bid: null,
+    ask: null,
+    bidIv: null,
+    askIv: null,
+    trade,
+    tradeIv,
+  });
+
+  it('週足は日足の応答から束ねる（要求のキーは 1d）', () => {
+    expect(optSource('1w')).toBe('1d');
+    expect(optSource('1d')).toBe('1d');
+    expect(optSource('1h')).toBe('1h');
+    expect(optKey(TARGET, optSource('1w'))).toBe(optKey(TARGET, '1d'));
+    expect(OPT_TFS.map((t) => [t.value, t.text, t.label, t.short])).toEqual([
+      ['1h', '1時間', '1 時間足', undefined],
+      ['1d', '日足', '日足', '日'],
+      ['1w', '週足', '週足', '週'],
+    ]);
+    // 月曜祝日の週は火曜の t（model/bars.ts の weekStart と同じ週）
+    const daily = [
+      quoted(day('2026-10-06'), 100, 120, 90, 110),
+      quoted(day('2026-10-09'), 110, 130, 100, 125),
+      quoted(day('2026-10-13'), 125, 140, 115, 135),
+      quoted(day('2026-10-16'), 135, 150, 120, 145),
+    ];
+    const wk = optResampleWeekly(daily);
+    expect(wk.map((b) => b.t)).toEqual([day('2026-10-06'), day('2026-10-13')]);
+    expect(wk[0]).toMatchObject({ o: 100, h: 130, l: 90, c: 125, bid: 120, ask: 130 });
+    expect(optReadout(wk, '1w', 1, null).time).toBe('2026/10/13');
+  });
+
+  it('週足: 気配の無い日足を混ぜない（安値を 0 にしない・最後の気配のある日の気配）、約定は最後の約定の日足の組', () => {
+    const daily = [
+      noQuote(day('2026-10-05'), 95, 19.5),
+      quoted(day('2026-10-06'), 100, 120, 90, 110),
+      quoted(day('2026-10-07'), 110, 118, 95, 105),
+      noQuote(day('2026-10-08'), 101, 19.8),
+      noQuote(day('2026-10-09'), null, null),
+      // 次の週は気配が 1 日も無い（約定だけ）
+      noQuote(day('2026-10-13'), 80, 18.5),
+      noQuote(day('2026-10-14'), null, null),
+    ];
+    const input = structuredClone(daily);
+    const wk = optResampleWeekly(daily);
+    expect(daily).toEqual(input);
+    expect(wk).toHaveLength(2);
+    // 始 = 最初の気配のある日足（10-06）の始、高安 = 気配のある日足だけ、終・気配 = 最後の気配のある日足（10-07）
+    expect(wk[0]).toEqual({
+      t: day('2026-10-05'),
+      o: 100,
+      h: 120,
+      l: 90,
+      c: 105,
+      bid: 100,
+      ask: 110,
+      bidIv: 21.05,
+      askIv: 22.05,
+      trade: 101,
+      tradeIv: 19.8,
+    });
+    expect(wk[0]?.l).toBeGreaterThan(0);
+    // 気配の無い週は気配の 8 つが null（気配なし）、約定は最後の約定のある日足
+    expect(wk[1]).toEqual(noQuote(day('2026-10-13'), 80, 18.5));
+    const plot = optPlotBars(wk);
+    expect(plot.skip).toEqual([false, true]);
+    expect(optReadout(wk, '1w', 1, null).quote).toBeNull();
+    expect(optResampleWeekly([])).toEqual([]);
   });
 });
