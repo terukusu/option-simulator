@@ -586,8 +586,8 @@ details.ai-thinking[open] > summary > svg.ic {
 }
 
 /*
- * 狭い枠（IV 推移のツールの行。PC の左の列 ≈ 431px・スマホ 360px）は「AI に」だけ（読み上げ名は全文）。足の Seg の左右の
- * 余白と間隔を詰めて 1 行に入れる（#277 で「AI に」にした分、間隔をもう 1px 詰めた）
+ * 狭い枠（IV 推移のツールの行。PC の左の列 ≈ 431px・スマホ 360px）は「AI に」だけ（読み上げ名は全文）。ツールの行の間隔を
+ * 詰めて 1 行に入れる（#277 で「AI に」にした分、間隔をもう 1px 詰めた。Seg のボタンの左右は iv.css の 2px = #436）
  */
 @container (max-width: 519.98px) {
   /* 「AI に」（#277。ドックの [AI] と同じ字にしない）は小さい字・詰めた余白で 1 行に入れる */
@@ -602,20 +602,6 @@ details.ai-thinking[open] > summary > svg.ic {
 
   .iv-tools:has(.ai-ask) {
     gap: 2px;
-  }
-
-  .iv-tools:has(.ai-ask) .seg > button {
-    padding: 0 4px;
-  }
-}
-
-/*
- * スマホの 360px（#292）: 記号ボタンが 32px になる分、IV 推移のツールの行の Seg の左右をさらに 3px に詰める
- * （iv.css より後に読まれるここに置く。iv.css に置くと上の 4px の規則に負ける）
- */
-@container (max-width: 399.98px) {
-  .iv-tools:has(.ai-ask) .seg > button {
-    padding: 0 3px;
   }
 }
 

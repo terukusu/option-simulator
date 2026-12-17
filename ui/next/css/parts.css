@@ -105,6 +105,11 @@
   opacity: 0.4;
 }
 
+/* 短い字 / 記号（SegOption の short・icon。#436）: 既定は文字（.seg-full）。狭い枠で入れ替えるのは呼び出し側の CSS */
+.seg > button > .seg-short {
+  display: none;
+}
+
 /* ===== チップ（トグル・1 回の操作） ===== */
 .chip {
   display: inline-flex;
@@ -688,6 +693,12 @@ svg.ic {
   width: 14px;
   height: 14px;
   margin: auto;
+}
+
+/* Seg の狭い枠の記号（SegOption の icon。#436） */
+.seg > button > .seg-short > svg.ic {
+  width: 14px;
+  height: 14px;
 }
 
 .btn.icon.sm svg.ic {

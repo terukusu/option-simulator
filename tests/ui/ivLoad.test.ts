@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ivEdges, ivFollowViewport } from '../../ui/view/ivHistory';
+import type { IvBar } from '../../data';
+import { barsForTf, ivEdges, ivFollowViewport } from '../../ui/view/ivHistory';
 import {
   INITIAL_IV_LOAD,
   IV_EPOCH,
@@ -7,9 +8,12 @@ import {
   type IvLoadAction,
   type IvLoadResult,
   type IvLoadState,
+  type IvRequest,
+  ivCompleteFrom,
   ivInProgress,
   ivLoadReduce,
   ivLoadView,
+  ivNeedsFill,
   mergeIvEntry,
 } from '../../ui/view/ivLoad';
 import { barsAt, everyStep, ivData, jst } from '../support/synthIv';
@@ -651,5 +655,208 @@ describe('Phase 4 の指摘への対応', () => {
         range: { start: RIGHT_START - 60 * DAY, end: RIGHT_START },
       },
     ]);
+  });
+});
+
+/**
+ * #436: 週足・月足の続けて読む。日足の合成の供給元（平日の 00:00 JST。値は架空）。サーバーの now = 2026-12-17 22:00 JST、
+ * 範囲なしの要求は右端の 365 日（UTC の 0 時）
+ */
+const D = 86400;
+const NOW_436 = Date.UTC(2026, 11, 17, 13) / 1000;
+function weekdays(from: string, to: string, seed: number): IvBar[] {
+  const out: number[] = [];
+  for (let t = jst(`${from}T00:00`), e = jst(`${to}T00:00`); t <= e; t += D) {
+    const wd = new Date((t + 9 * 3600) * 1000).getUTCDay();
+    if (wd !== 0 && wd !== 6) out.push(t);
+  }
+  return barsAt(out, seed);
+}
+function serve(pool: readonly IvBar[], req: IvRequest) {
+  const end = req.range ? Math.min(req.range.end, NOW_436) : NOW_436;
+  const start = req.range ? req.range.start : Math.floor(NOW_436 / D) * D - 365 * D;
+  const bars = pool.filter((b) => b.t >= start && b.t < end);
+  return ivData('1d', bars, { start, end, lastAt: bars.at(-1)?.t ?? null });
+}
+/** first を流し、出た要求に供給元の応答を返し続ける（要求が無くなるまで） */
+function drive(s: IvLoadState, first: IvLoadAction, pool: readonly IvBar[]) {
+  let r = ivLoadReduce(s, first);
+  const reqs: IvRequest[] = [];
+  while (r.request) {
+    reqs.push(r.request);
+    if (reqs.length > 50) throw new Error('読み続けている');
+    r = ivLoadReduce(r.state, { type: 'loaded', id: r.request.id, data: serve(pool, r.request) });
+  }
+  return { state: r.state, reqs };
+}
+const shown = (s: IvLoadState) => {
+  const e = s.entries['1d'];
+  return e ? barsForTf(e.bars, s.tf, ivCompleteFrom(e)) : [];
+};
+const LONG = weekdays('2018-10-22', '2026-12-17', 21);
+const SHORT = weekdays('2025-04-01', '2026-12-17', 22);
+
+describe('#436: 週足・月足の続けて読む', () => {
+  it('週足: 右端の 1 回分の後に足が 100 本未満なら左の 1 回分を続けて読み、届いたら止まる', () => {
+    const s0: IvLoadState = { ...INITIAL_IV_LOAD, tf: '1w' };
+    const opened = ivLoadReduce(s0, { type: 'open' });
+    expect(opened.request).toEqual({ id: 1, src: '1d', side: 'right', gen: 0 });
+    const req1 = opened.request as IvRequest;
+    const r1 = ivLoadReduce(opened.state, {
+      type: 'loaded',
+      id: 1,
+      data: serve(LONG, req1),
+    });
+    // 右端の 1 回分（365 日）は週足 約 51 本（左端の欠けた週を除く）< 100 → 左の 1 回分（365 日。end = 読み済みの start）
+    expect(shown(r1.state).length).toBeLessThan(100);
+    const start = Math.floor(NOW_436 / D) * D - 365 * D;
+    expect(r1.request).toEqual({
+      id: 2,
+      src: '1d',
+      side: 'left',
+      gen: 0,
+      range: { start: start - 365 * D, end: start },
+    });
+    const r2 = ivLoadReduce(r1.state, {
+      type: 'loaded',
+      id: 2,
+      data: serve(LONG, r1.request as IvRequest),
+    });
+    // 届いたら止まる（計 2 回）
+    expect(shown(r2.state).length).toBeGreaterThanOrEqual(100);
+    expect(r2.request).toBeNull();
+    expect(ivNeedsFill(r2.state)).toBe(false);
+    // 他の足（日足）なら続けて読まない
+    const day = drive({ ...INITIAL_IV_LOAD, tf: '1d' }, { type: 'open' }, LONG);
+    expect(day.reqs.map((q) => q.side)).toEqual(['right']);
+  });
+
+  it('月足: 60 本に届くか左が終わるまで続けて読む（データが足りないときは左が終わって止まる）', () => {
+    const long = drive({ ...INITIAL_IV_LOAD, tf: '1M' }, { type: 'open' }, LONG);
+    expect(long.reqs[0]?.side).toBe('right');
+    expect(long.reqs.slice(1).every((q) => q.side === 'left' && q.src === '1d')).toBe(true);
+    expect(long.reqs.length).toBeGreaterThanOrEqual(5);
+    expect(shown(long.state).length).toBeGreaterThanOrEqual(60);
+    // 1 回前（最後の左の前）は 60 本に届いていなかった = 届いた所で止まる
+    const e = long.state.entries['1d'] as IvEntry;
+    const before = e.bars.filter((b) => b.t >= (long.reqs.at(-1)?.range?.end ?? 0));
+    expect(barsForTf(before, '1M', long.reqs.at(-1)?.range?.end).length).toBeLessThan(60);
+    expect(e.leftDone).toBe(false);
+    // 合成の dev のデータ（2025-04〜）: 右端・左 1 回（足あり）・空の左 3 回で左が終わって止まる
+    const short = drive({ ...INITIAL_IV_LOAD, tf: '1M' }, { type: 'open' }, SHORT);
+    expect(short.reqs.map((q) => q.side)).toEqual(['right', 'left', 'left', 'left', 'left']);
+    expect(short.state.entries['1d']?.leftDone).toBe(true);
+    // 左が終わったので最初の月（2025-04）も出す: 2025-04〜2026-12 = 21 本
+    expect(shown(short.state)).toHaveLength(21);
+    expect(ivLoadView(short.state).loading).toBe(false);
+  });
+
+  it('日足を読み済みなら週足・月足への切替で要求を出さない', () => {
+    // 日足で左へ 5 回分読んだ（edge）後: 週足・月足とも初期表示の本数に足りているので要求なし
+    let st = drive({ ...INITIAL_IV_LOAD, tf: '1d' }, { type: 'open' }, LONG).state;
+    for (let k = 0; k < 5; k++) {
+      st = drive(st, { type: 'edge', left: true, right: false, nudge: k }, LONG).state;
+    }
+    const w = ivLoadReduce(st, { type: 'setTf', tf: '1w', at: { from: 0, to: 0, right: true } });
+    expect(w.request).toBeNull();
+    expect(w.abort).toBeNull();
+    const m = ivLoadReduce(w.state, {
+      type: 'setTf',
+      tf: '1M',
+      at: { from: 0, to: 0, right: true },
+    });
+    expect(m.request).toBeNull();
+    // 左が終わった日足（データが足りない）も要求なし
+    const short = drive({ ...INITIAL_IV_LOAD, tf: '1M' }, { type: 'open' }, SHORT).state;
+    const d = ivLoadReduce(short, { type: 'setTf', tf: '1d', at: { from: 0, to: 0, right: true } });
+    expect(d.request).toBeNull();
+    expect(
+      ivLoadReduce(d.state, { type: 'setTf', tf: '1w', at: { from: 0, to: 0, right: true } })
+        .request,
+    ).toBeNull();
+    // 日足の右端の 1 回分だけなら、週足に替えると左を 1 回分続けて読む（右端は読み直さない）
+    const once = drive({ ...INITIAL_IV_LOAD, tf: '1d' }, { type: 'open' }, LONG).state;
+    const fill = ivLoadReduce(once, {
+      type: 'setTf',
+      tf: '1w',
+      at: { from: 0, to: 0, right: true },
+    });
+    expect(fill.request?.side).toBe('left');
+    expect(fill.request?.src).toBe('1d');
+    // 閉じて開き直したとき（open）も同じ
+    const reopened = ivLoadReduce({ ...once, tf: '1w' }, { type: 'open' });
+    expect(reopened.request?.side).toBe('left');
+  });
+
+  it('続けて読む途中に足を替えたら止まる（世代の違う応答を捨てる）', () => {
+    const s0: IvLoadState = { ...INITIAL_IV_LOAD, tf: '1w' };
+    const o = ivLoadReduce(s0, { type: 'open' });
+    const r1 = ivLoadReduce(o.state, {
+      type: 'loaded',
+      id: 1,
+      data: serve(LONG, o.request as IvRequest),
+    });
+    const fillReq = r1.request as IvRequest;
+    expect(fillReq.side).toBe('left');
+    const before = r1.state.entries['1d'];
+    // (a) 1 時間足へ: 続きの要求を止め（abort）、1 時間足の右端を読む。遅れて来た続きの応答は捨てる
+    const h = ivLoadReduce(r1.state, { type: 'setTf', tf: '1h' });
+    expect(h.abort).toBe(fillReq.id);
+    expect(h.request).toEqual({ id: 3, src: '1h', side: 'right', gen: 1 });
+    const late = ivLoadReduce(h.state, {
+      type: 'loaded',
+      id: fillReq.id,
+      data: serve(LONG, fillReq),
+    });
+    expect(late.request).toBeNull();
+    expect(late.state.entries['1d']).toBe(before);
+    // 世代の違う応答（gen が古い）も捨てる
+    const stale = ivLoadReduce(
+      { ...r1.state, gen: 5 },
+      { type: 'loaded', id: fillReq.id, data: serve(LONG, fillReq) },
+    );
+    expect(stale.request).toBeNull();
+    expect(stale.state.entries['1d']).toBe(before);
+    expect(stale.state.inflight).toBeNull();
+    // (b) 日足へ: 同じ日足の読み込みなので止めずにつなぐが、次は読まない（日足では続けて読まない）
+    const d = ivLoadReduce(r1.state, { type: 'setTf', tf: '1d' });
+    expect(d.abort).toBeNull();
+    expect(d.request).toBeNull();
+    const dl = ivLoadReduce(d.state, {
+      type: 'loaded',
+      id: fillReq.id,
+      data: serve(LONG, fillReq),
+    });
+    expect(dl.request).toBeNull();
+    expect((dl.state.entries['1d'] as IvEntry).start).toBe(fillReq.range?.start);
+    // (c) 月足へ: つないだ後、月足の本数で続きを決める（60 本に足りなければ次の左）
+    const m = ivLoadReduce(r1.state, { type: 'setTf', tf: '1M' });
+    const ml = ivLoadReduce(m.state, {
+      type: 'loaded',
+      id: fillReq.id,
+      data: serve(LONG, fillReq),
+    });
+    expect(ml.request?.side).toBe('left');
+  });
+
+  it('続きの左の失敗は [再試行] で同じ範囲を読み、その応答から続ける', () => {
+    const o = ivLoadReduce({ ...INITIAL_IV_LOAD, tf: '1M' }, { type: 'open' });
+    const r1 = ivLoadReduce(o.state, {
+      type: 'loaded',
+      id: 1,
+      data: serve(LONG, o.request as IvRequest),
+    });
+    const fillReq = r1.request as IvRequest;
+    const f = ivLoadReduce(r1.state, { type: 'failed', id: fillReq.id });
+    expect(f.request).toBeNull();
+    expect(ivLoadView(f.state).failedSide).toBe('left');
+    const retry = ivLoadReduce(f.state, { type: 'retry' });
+    expect(retry.request?.range).toEqual(fillReq.range);
+    const after = ivLoadReduce(retry.state, {
+      type: 'loaded',
+      id: (retry.request as IvRequest).id,
+      data: serve(LONG, retry.request as IvRequest),
+    });
+    expect(after.request?.side).toBe('left');
   });
 });

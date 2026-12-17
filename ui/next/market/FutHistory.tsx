@@ -38,8 +38,8 @@ import {
   type IndPaneHeights,
   indKindLabel,
 } from '../../view/indicators';
-import { IV_MODES, IV_TFS, type IvMode, type IvTf, lineSegments } from '../../view/ivHistory';
-import { type IvLoadState, ivInProgress, ivLoadView } from '../../view/ivLoad';
+import { IV_TFS, type IvMode, type IvTf, lineSegments } from '../../view/ivHistory';
+import { type IvLoadState, ivBarsInProgress, ivLoadView } from '../../view/ivLoad';
 import type { TechLineWidths } from '../../view/techLineWidth';
 import { PanelHead } from '../PanelHead';
 import { Chip } from '../parts/Chip';
@@ -50,7 +50,7 @@ import { Seg } from '../parts/Seg';
 import { TermLinks } from '../parts/TermLinks';
 import { useSize } from '../useSize';
 import { IndicatorPanes } from './IndicatorPanes';
-import { IvPlot } from './IvPlot';
+import { IV_MODE_OPTIONS, IvPlot } from './IvPlot';
 
 export interface FutHistoryProps {
   load: IvLoadState<FutBar>;
@@ -211,7 +211,7 @@ function FutHistoryView(p: FutHistoryProps) {
   const emaW = widths.ema;
   const overlays = useMemo(() => (ema ? futEmaOverlays(ema, emaW) : undefined), [ema, emaW]);
   const emaRo = ema ? futEmaReadout(ema, techParams, bars.length, cursor) : null;
-  const rightLoaded = ivInProgress(entry);
+  const rightLoaded = ivBarsInProgress(entry, tf, p.nonTradingDays);
   const ro = futReadout(bars, tf, cursor, rightLoaded);
   const status = !entry
     ? failed
@@ -239,7 +239,7 @@ function FutHistoryView(p: FutHistoryProps) {
       <div class="panel-body market-body" tabIndex={-1} role="group" aria-label={FUT_FOCUS_LABEL}>
         <div class="iv-tools">
           <Seg label="足" value={tf} options={IV_TFS} onChange={p.onTf} />
-          <Seg label="表示の形" value={view.mode} options={IV_MODES} onChange={p.onMode} />
+          <Seg label="表示の形" value={view.mode} options={IV_MODE_OPTIONS} onChange={p.onMode} />
           <span class="spacer" />
           <button
             type="button"

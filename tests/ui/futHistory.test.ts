@@ -455,3 +455,58 @@ describe('#227 AC2: 先物推移のカーソル（futCursorView）', () => {
     });
   });
 });
+
+/** #436: 先物推移の週足・月足（日足を束ねる。限月 m は最後の日足の値）。値は架空 */
+describe('#436: 先物推移の週足・月足', () => {
+  // 2026-11-02〜2027-01-29 の平日の日足。限月の交代は 2026-12-11（金）の日足から（架空）
+  const ts: number[] = [];
+  for (let t = jst('2026-11-02T00:00'); t <= jst('2027-01-29T00:00'); t += 86400) {
+    const wd = new Date((t + 9 * 3600) * 1000).getUTCDay();
+    if (wd !== 0 && wd !== 6) ts.push(t);
+  }
+  const daily: FutBar[] = barsAt(ts, 31).map((b) => ({
+    ...b,
+    o: b.o * 1500,
+    h: b.h * 1500,
+    l: b.l * 1500,
+    c: b.c * 1500,
+    m: b.t < jst('2026-12-11T00:00') ? '2026-12' : '2027-03',
+  }));
+
+  it('週足・月足の限月交代の点線は m が替わった足の左', () => {
+    const range: [number, number] = [48, 1448];
+    const wk = barsForTf(daily, '1w');
+    // 12-07 の週は 12-11（金）の日足で新しい限月 = その週の足の m は 2027-03、前の週（11-30）は 2026-12
+    const iw = wk.findIndex((b) => b.t === jst('2026-12-07T00:00'));
+    expect(wk[iw]?.m).toBe('2027-03');
+    expect(wk[iw - 1]?.m).toBe('2026-12');
+    const vw: [number, number] = [-0.5, wk.length - 0.5];
+    expect(futRollMarks(wk, vw, range)).toEqual([
+      { x: Math.round(linear(vw, range)(iw - 0.5) * 10) / 10, label: '3月限' },
+    ]);
+    // 月足: 12 月の足の m は 2027-03（12 月の途中で交代）、11 月は 2026-12 → 点線は 12 月の足の左
+    const mo = barsForTf(daily, '1M');
+    expect(mo.map((b) => b.m)).toEqual(['2026-12', '2027-03', '2027-03']);
+    const vm: [number, number] = [-0.5, 2.5];
+    expect(futRollMarks(mo, vm, range)).toEqual([
+      { x: Math.round(linear(vm, range)(0.5) * 10) / 10, label: '3月限' },
+    ]);
+  });
+
+  it('週足・月足の今の 1 点は限月が最後の足と同じときだけ', () => {
+    const NONE = new Set<string>();
+    const wk = barsForTf(daily, '1w');
+    const mo = barsForTf(daily, '1M');
+    // 2027-01-29（金）14:00 の板: 同じ週・同じ月の最後の足、限月が同じなら出る
+    const now = { t: jst('2027-01-29T14:00'), price: 31234, m: '2027-03' };
+    expect(futNowPoint(now, wk, '1w', null, NONE)).toEqual({ index: wk.length - 1, iv: 31234 });
+    expect(futNowPoint(now, mo, '1M', null, NONE)).toEqual({ index: mo.length - 1, iv: 31234 });
+    // 金曜の夜間（次の取引日 = 翌週・翌月）は右に 1 本
+    const night = { ...now, t: jst('2027-01-29T18:00') };
+    expect(futNowPoint(night, wk, '1w', null, NONE)?.index).toBe(wk.length);
+    expect(futNowPoint(night, mo, '1M', null, NONE)?.index).toBe(mo.length);
+    // 限月が最後の足と違えば出さない
+    expect(futNowPoint({ ...now, m: '2027-06' }, wk, '1w', null, NONE)).toBeNull();
+    expect(futNowPoint({ ...now, m: '2026-12' }, mo, '1M', null, NONE)).toBeNull();
+  });
+});
