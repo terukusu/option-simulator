@@ -24,7 +24,8 @@
  *   ずらして重なる（overlapping）
  * - β: 2 日の IV の変化（pt）を原資産の変化（%）に回帰した傾きの符号反転（シナリオの β と同じ向き・単位だが、ATM の IV の
  *   反応で量は別 = シナリオの β は sticky strike の上に足す量。直接比べない。docs/design.md 5.12）
- * - HV: 1 営業日の対数変化（同じ限月どうし）の最後の 5・20・60 本、年 245 取引日。IV − HV はその最後の組の日（as_of_d）の
+ * - HV: 1 営業日の対数変化（同じ限月どうし。組と対数変化は ui/view/hvSeries.ts の hvLogReturns = 画面の HV の系列と同じ）の
+ *   最後の 5・20・60 本、年 245 取引日。IV − HV はその最後の組の日（as_of_d）の
  *   日次の終値 − HV（今の値ではない = 同じ日どうし）
  * - 値の丸め: % と pt は小数 1 桁、β は小数 2 桁（pt / 1%）、日は整数。キーの単位は aiNumbers の規則（`*_pct` %、`*_pt` pt、
  *   `*days*` 日）。件数が少ない集計は insufficient（スパイク < 5 回、2 日の区分・β < 20 組）
@@ -45,6 +46,7 @@ import {
   sortedFinite,
 } from '../../model';
 import { fin, r1, r2, round } from './aiRound';
+import { hvLogReturns } from './hvSeries';
 
 /** ツールに渡すデータ（days は検証済み = d の昇順・重複なし。now は UNIX 秒と %） */
 export interface IvStatsData {
@@ -357,8 +359,7 @@ function moves(data: IvStatsData, holidays: Holidays): R {
 }
 
 function hv(data: IvStatsData, holidays: Holidays): R {
-  const ones = atmMoves(data.days, holidays, 1);
-  const rets = ones.map((m) => Math.log(1 + m.dx));
+  const { moves: ones, rets } = hvLogReturns(data.days, holidays);
   const last = ones[ones.length - 1];
   const ivAt = last ? last.iv1 : null;
   const windows = HV_DAYS.map((k) => {
