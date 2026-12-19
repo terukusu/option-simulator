@@ -13,6 +13,11 @@ interface SegOptionBase<T extends string> {
   /** ホバーの名前（無ければ、短い字 / 記号を見せる選択肢は label の全文。docs/ui-guidelines.md「全文を aria-label / title に」） */
   title?: string;
   disabled?: boolean;
+  /**
+   * 押しても何も起きない選択肢（aria-disabled="true"。disabled と違いフォーカスと読み上げを保つ。押したときの onChange は
+   * 呼ぶので、呼び出し側が同じ値を返して何もしない = Chip の ariaDisabled と同じ規則。#440 比較の系列の設定）
+   */
+  ariaDisabled?: boolean;
 }
 
 /**
@@ -53,6 +58,7 @@ export function Seg<T extends string>(p: {
           title={o.title ?? (o.icon || o.short ? o.label : undefined)}
           aria-label={o.label}
           disabled={o.disabled}
+          aria-disabled={o.ariaDisabled ? 'true' : undefined}
           onClick={() => {
             if (o.value !== p.value) p.onChange(o.value);
           }}

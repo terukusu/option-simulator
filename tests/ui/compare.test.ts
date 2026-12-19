@@ -1,20 +1,25 @@
 /**
  * #439: 比較のパネルの表示モデル（ui/view/compare.ts）。系列の規則・ひな形・2 軸・横軸の和集合・線の区間・HV の写像・
- * 確定前・十字線・読み取り・読み込みの状態・拡大の端。値はすべて架空（合成の足・合成の日次の値。日付も架空の 2030 年）。
+ * 確定前・十字線・読み取り・読み込みの状態・拡大の端。#440: 系列ごとの値（OHLC）・移動平均・同じ種類の 2 本目・名前・操作。
+ * 値はすべて架空（合成の足・合成の日次の値。日付も架空の 2030 年）。
  */
 import { describe, expect, it } from 'vitest';
 import type { AtmDailyDay } from '../../data/atmDaily';
 import { nextBusinessDay } from '../../model';
+import { ema, sma } from '../../model/technicals';
 import {
   CMP_DEFAULT_PICKS,
   CMP_HV_AXIS_NAME,
   CMP_PENDING_TEXT,
   CMP_PRESETS,
   type CmpBarsIn,
+  type CmpLine,
   type CmpPick,
   type CmpSeriesDef,
+  cmpAddSibling,
   cmpAxes,
   cmpAxis,
+  cmpBlockIds,
   cmpCanAdd,
   cmpChartModel,
   cmpCrosshair,
@@ -22,19 +27,32 @@ import {
   cmpDefs,
   cmpFailedText,
   cmpFollowViewport,
+  cmpHvN,
+  cmpHvWindows,
   cmpLines,
   cmpNeeds,
+  cmpPickKey,
   cmpReadout,
+  cmpReadoutDense,
   cmpReadPicks,
+  cmpRemoveAt,
   cmpSeriesViewport,
   cmpSetHvN,
   cmpStatus,
   cmpToggle,
+  cmpToggleEnabled,
+  cmpUpdateAt,
   cmpValidPicks,
   cmpViewport,
   sameCmpPicks,
 } from '../../ui/view/compare';
-import { hvDaily, hvForBars, hvProvisionalInput } from '../../ui/view/hvSeries';
+import {
+  type HvDay,
+  type HvWindow,
+  hvDaily,
+  hvForBars,
+  hvProvisionalInput,
+} from '../../ui/view/hvSeries';
 import {
   barsForTf,
   IV_LEFT_SLACK,
@@ -86,10 +104,12 @@ function daily(n: number, skip: readonly number[] = []): AtmDailyDay[] {
     });
 }
 
-const inp = (bars: readonly { t: number; c: number }[], inProgress = false): CmpBarsIn => ({
+const inp = (bars: CmpBarsIn['bars'], inProgress = false): CmpBarsIn => ({
   bars,
   inProgress,
 });
+/** N ごとの日次の HV（cmpLines の hv の入力。#440） */
+const hvm = (n: HvWindow, s: readonly HvDay[]) => new Map<HvWindow, readonly HvDay[]>([[n, s]]);
 const ALL3: CmpPick[] = [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }];
 /** path の M の数（線の区間の数） */
 const mCount = (d: string) => (d.match(/M/g) ?? []).length;
@@ -189,7 +209,7 @@ describe('比較の系列の規則（#439）', () => {
     for (const t of m.y.left?.ticks ?? []) expect(t.label).toMatch(/^\d{1,3}(,\d{3})*$/);
   });
 
-  it('cmpCanAdd: 4 本目は足せない・単位が 3 種になる系列は足せない（架空の 3 つ目の単位の定義で）・同じ種類は 2 本目を足せない', () => {
+  it('cmpCanAdd: 4 本目は足せない・単位が 3 種になる系列は足せない（架空の 3 つ目の単位の定義で）・同じ設定は 2 本目を足せない', () => {
     const three = cmpDefs(ALL3);
     const extra: CmpSeriesDef = { ...cmpDef({ kind: 'iv' }), kind: 'hv', key: 'x', unit: 'x' };
     // 4 本目（どの単位でも）
@@ -201,8 +221,8 @@ describe('比較の系列の規則（#439）', () => {
     expect(cmpCanAdd(two, cmpDef({ kind: 'hv', n: 20 }))).toBe(true);
     // 単位 x は 1 種目・2 種目なら足せる
     expect(cmpCanAdd(cmpDefs([{ kind: 'iv' }]), { ...extra, kind: 'fut' })).toBe(true);
-    // 同じ種類の 2 本目（HV5 と HV60）
-    expect(cmpCanAdd(cmpDefs([{ kind: 'hv', n: 5 }]), cmpDef({ kind: 'hv', n: 60 }))).toBe(false);
+    // 同じ設定の 2 本目は足せない（#440 で同じ種類は設定違いの 2 本まで = HV5 と HV60 は足せる。下の #440 の規則）
+    expect(cmpCanAdd(cmpDefs([{ kind: 'hv', n: 5 }]), cmpDef({ kind: 'hv', n: 5 }))).toBe(false);
     expect(cmpCanAdd(cmpDefs([{ kind: 'iv' }]), cmpDef({ kind: 'iv' }))).toBe(false);
   });
 
@@ -330,11 +350,11 @@ describe('比較の横軸と線（#439）', () => {
       defs: cmpDefs(picks),
       iv: inp(iv),
       fut: null,
-      hv,
+      hv: hvm(5, hv),
       nonTradingDays: NONE,
     });
     // IV の線は作らない（HV の 1 本だけ）
-    expect(lines.map((l) => l.key)).toEqual(['hv']);
+    expect(lines.map((l) => l.key)).toEqual(['hv5']);
     expect(lines[0]?.values.filter((v) => !Number.isNaN(v)).length).toBe(hv.length);
   });
 
@@ -349,7 +369,7 @@ describe('比較の横軸と線（#439）', () => {
       defs: cmpDefs([{ kind: 'hv', n: 5 }]),
       iv: inp(iv),
       fut: null,
-      hv,
+      hv: hvm(5, hv),
       nonTradingDays: NONE,
     });
     const l = lines[0];
@@ -380,7 +400,7 @@ describe('比較の横軸と線（#439）', () => {
         defs: cmpDefs([{ kind: 'hv', n: 10 }]),
         iv: inp(bars),
         fut: null,
-        hv,
+        hv: hvm(10, hv),
         nonTradingDays: NONE,
       });
       const want = hvForBars(hv, bars, tf, NONE).map((x) => x.hv ?? Number.NaN);
@@ -411,7 +431,7 @@ describe('比較の横軸と線（#439）', () => {
       defs,
       iv: inp(iv, true),
       fut: null,
-      hv,
+      hv: hvm(5, hv),
       nonTradingDays: NONE,
     });
     const n = axis.bars.length;
@@ -447,7 +467,7 @@ describe('比較の横軸と線（#439）', () => {
       defs: cmpDefs([{ kind: 'iv' }, { kind: 'hv', n: 5 }]),
       iv: inp(iv),
       fut: null,
-      hv,
+      hv: hvm(5, hv),
       nonTradingDays: NONE,
     });
     expect(Number.isNaN(l?.values[axis.bars.length - 1] as number)).toBe(true);
@@ -467,7 +487,7 @@ describe('比較の軸・十字線・読み取り・状態（#439）', () => {
     defs,
     iv: inp(iv),
     fut: inp(fut),
-    hv,
+    hv: hvm(20, hv),
     nonTradingDays: NONE,
   });
   const model = (viewport: [number, number], ls = lines) =>
@@ -785,5 +805,581 @@ describe('比較の軸・十字線・読み取り・状態（#439）', () => {
       left: false,
       right: true,
     });
+  });
+});
+
+/** 始・高・安・終がそれぞれ違う合成の足（#440。値は架空） */
+function ohlcBars(n: number, c: (i: number) => number, from = '2030-01-07') {
+  return dailyBars(n, c, from).map((b, i) => ({
+    t: b.t,
+    o: b.c - 0.3 * Math.cos(i / 3),
+    h: b.c + 0.5 + 0.1 * Math.sin(i),
+    l: b.c - 0.6 - 0.1 * Math.cos(i),
+    c: b.c,
+  }));
+}
+const FIELDS = ['o', 'h', 'l', 'c'] as const;
+const PERIODS = [5, 10, 20, 25, 50, 75, 100, 200] as const;
+/** 線の i 番目の値（NaN を null に） */
+const at = (l: { values: Float64Array } | undefined, i: number) => {
+  const v = l?.values[i] as number;
+  return Number.isNaN(v) ? null : v;
+};
+
+describe('比較の系列の設定: 値（OHLC）（#440 AC1）', () => {
+  it('先物・IV の f を o / h / l / c にすると線の値が足の o / h / l / c と一致（日足・週足）', () => {
+    const iv0 = ohlcBars(160, ivAt);
+    const fut0 = ohlcBars(160, futAt);
+    for (const tf of ['1d', '1w'] as const) {
+      const iv = barsForTf(iv0, tf);
+      const fut = barsForTf(fut0, tf);
+      const axis = cmpAxis(iv, fut);
+      for (const f of FIELDS) {
+        const picks: CmpPick[] =
+          f === 'c'
+            ? [{ kind: 'iv' }, { kind: 'fut' }]
+            : [
+                { kind: 'iv', f },
+                { kind: 'fut', f },
+              ];
+        const [li, lf] = cmpLines({
+          axis,
+          tf,
+          defs: cmpDefs(picks),
+          iv: inp(iv),
+          fut: inp(fut),
+          hv: null,
+          nonTradingDays: NONE,
+        });
+        iv.forEach((b, k) => {
+          expect(at(li, axis.idx.iv?.[k] as number)).toBe(b[f]);
+        });
+        fut.forEach((b, k) => {
+          expect(at(lf, axis.idx.fut?.[k] as number)).toBe(b[f]);
+        });
+      }
+      // 週足は束ねた足の o / h / l / c（日足と違う値になる）
+      if (tf === '1w') expect(iv.length).toBeLessThan(iv0.length);
+    }
+  });
+
+  it('HV は OHLC を持たない: f つきの HV（c を含む）は cmpReadPicks が null。IV・先物の c は省いて読む', () => {
+    expect(cmpReadPicks([{ kind: 'hv', n: 20, f: 'h' }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'hv', n: 20, f: 'c' }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'fut', f: 'c' }])).toEqual([{ kind: 'fut' }]);
+    expect(cmpReadPicks([{ kind: 'iv', f: 'l' }])).toEqual([{ kind: 'iv', f: 'l' }]);
+    expect(cmpReadPicks([{ kind: 'iv', f: 'x' }])).toBeNull();
+    expect(cmpDef({ kind: 'hv', n: 20 }).f).toBe('c');
+    // HV に f の変更は効かない
+    const one: readonly CmpPick[] = [{ kind: 'hv', n: 20 }];
+    expect(cmpUpdateAt(one, 0, { f: 'h' })).toBe(one);
+  });
+});
+
+describe('比較の系列の設定: 移動平均（#440 AC2・AC3）', () => {
+  // 先物は IV に無い足を持ち（先頭 10 本を余分に持つ）、IV にも先物に無い足がある（20〜24 本目を先物から抜く）
+  const ivB = ohlcBars(260, ivAt);
+  const futAll = ohlcBars(270, futAt, '2029-12-24');
+  const fut = futAll.filter((_, k) => k < 30 || k > 34);
+  const axis = cmpAxis(ivB, fut);
+
+  it('IV・先物の SMA / EMA（期間の候補すべて）= その系列自身の足の f の配列に sma / ema を掛けた値（和集合で片方にしか無い足があっても）。ウォームアップは NaN・seg −1', () => {
+    expect(axis.bars.length).toBeGreaterThan(ivB.length);
+    expect(axis.bars.length).toBeGreaterThan(fut.length);
+    for (const ma of ['sma', 'ema'] as const) {
+      for (const p of PERIODS) {
+        const picks: CmpPick[] = [
+          { kind: 'iv', f: 'h', ma, p },
+          { kind: 'fut', ma, p },
+        ];
+        const [li, lf] = cmpLines({
+          axis,
+          tf: '1d',
+          defs: cmpDefs(picks),
+          iv: inp(ivB),
+          fut: inp(fut),
+          hv: null,
+          nonTradingDays: NONE,
+        });
+        const fn = ma === 'sma' ? sma : ema;
+        const wantIv = fn(
+          ivB.map((b) => b.h),
+          p,
+        );
+        const wantFut = fn(
+          fut.map((b) => b.c),
+          p,
+        );
+        ivB.forEach((_, k) => {
+          const i = axis.idx.iv?.[k] as number;
+          expect(at(li, i)).toBe(wantIv[k]);
+          expect(li?.seg[i] === -1).toBe(wantIv[k] === null);
+        });
+        fut.forEach((_, k) => {
+          const i = axis.idx.fut?.[k] as number;
+          expect(at(lf, i)).toBe(wantFut[k]);
+          expect(lf?.seg[i] === -1).toBe(wantFut[k] === null);
+        });
+        // ウォームアップ = 先頭 p − 1 本は値なし
+        expect(at(lf, axis.idx.fut?.[p - 2] ?? 0)).toBeNull();
+        expect(at(lf, axis.idx.fut?.[p - 1] as number)).not.toBeNull();
+      }
+    }
+  });
+
+  it('足の本数 < 期間 → その系列は全部値なし', () => {
+    const short = ohlcBars(30, futAt);
+    const ax = cmpAxis(null, short);
+    const [l] = cmpLines({
+      axis: ax,
+      tf: '1d',
+      defs: cmpDefs([{ kind: 'fut', ma: 'sma', p: 50 }]),
+      iv: null,
+      fut: inp(short),
+      hv: null,
+      nonTradingDays: NONE,
+    });
+    expect(Array.from(l?.values ?? []).every(Number.isNaN)).toBe(true);
+    expect(
+      cmpReadout(ax, '1d', cmpDefs([{ kind: 'fut', ma: 'sma', p: 50 }]), [l as CmpLine], null)
+        .items[0]?.text,
+    ).toBe('—');
+  });
+
+  it('HV の MA = 値のある日を詰めた日次の並びに sma / ema を掛けた値。値の無い取引日をはさんでも MA が途切れない（その日の足は値なし）', () => {
+    const iv = dailyBars(90, ivAt);
+    const ax = cmpAxis(iv, null);
+    const series = hvDaily(daily(90, [40]), NONE, 5);
+    for (const ma of ['sma', 'ema'] as const) {
+      const [l] = cmpLines({
+        axis: ax,
+        tf: '1d',
+        defs: cmpDefs([{ kind: 'hv', n: 5, ma, p: 10 }]),
+        iv: inp(iv),
+        fut: null,
+        hv: hvm(5, series),
+        nonTradingDays: NONE,
+      });
+      const m = (ma === 'sma' ? sma : ema)(
+        series.map((x) => x.hv),
+        10,
+      );
+      const byDay = new Map(series.map((x, i) => [x.d, m[i] ?? null]));
+      const dayOf = (t: number) => new Date((t + 9 * 3600) * 1000).toISOString().slice(0, 10);
+      ax.bars.forEach((b, i) => {
+        expect(at(l, i)).toBe(byDay.get(dayOf(b.t)) ?? null);
+      });
+      // 値の無い日（日次の 40 本目を抜いた日）は値なし、線は 2 区間
+      expect(at(l, 40)).toBeNull();
+      expect(new Set(Array.from(l?.seg ?? []).filter((s) => s >= 0)).size).toBe(2);
+      // 抜けた日の後の最初の値のある日の MA は、詰めた並びで前の日に続く（ウォームアップに戻らない）
+      const after = series.findIndex((x) => x.d > dayOf((iv[40] as { t: number }).t));
+      expect(after).toBeGreaterThan(10);
+      expect(m[after]).not.toBeNull();
+      // 抜けた日をまたいだ窓の SMA（詰めた並びの 10 個の平均）
+      if (ma === 'sma') {
+        const win = series.slice(after - 9, after + 1).map((x) => x.hv);
+        expect(m[after]).toBeCloseTo(win.reduce((a, v) => a + v, 0) / 10, 12);
+      }
+    }
+  });
+
+  it('週足の HV の MA は期間の最後の日の日次の MA', () => {
+    const d = dailyBars(160, ivAt);
+    const series = hvDaily(daily(160), NONE, 10);
+    const bars = barsForTf(d, '1w');
+    const ax = cmpAxis(bars, null);
+    const [l] = cmpLines({
+      axis: ax,
+      tf: '1w',
+      defs: cmpDefs([{ kind: 'hv', n: 10, ma: 'ema', p: 20 }]),
+      iv: inp(bars),
+      fut: null,
+      hv: hvm(10, series),
+      nonTradingDays: NONE,
+    });
+    const m = ema(
+      series.map((x) => x.hv),
+      20,
+    );
+    const pts = series.flatMap((x, i) =>
+      m[i] === null ? [] : [{ d: x.d, hv: m[i] as number, provisional: false }],
+    );
+    const want = hvForBars(pts, bars, '1w', NONE).map((x) => x.hv ?? Number.NaN);
+    expect(Array.from(l?.values ?? [])).toEqual(want);
+    expect(l?.values[bars.length - 1]).toBe(m[m.length - 1]);
+  });
+
+  it('右端の確定前の足・HV の仮の日の MA の点は prog = 1', () => {
+    const days = daily(60);
+    const last = days[days.length - 1] as AtmDailyDay;
+    const P = nextBusinessDay(last.d, NONE);
+    const prov = hvProvisionalInput(jst(`${P}T10:00:00`), [
+      { lastTradingDay: '2030-12-12', F: last.f1 * 1.01, syntheticOk: true },
+    ]);
+    const series = hvDaily(days, NONE, 5, prov);
+    const iv = ohlcBars(61, ivAt);
+    const ax = cmpAxis(iv, null);
+    const defs = cmpDefs([
+      { kind: 'iv', ma: 'ema', p: 5 },
+      { kind: 'hv', n: 5, ma: 'sma', p: 5 },
+    ]);
+    const lines = cmpLines({
+      axis: ax,
+      tf: '1d',
+      defs,
+      iv: inp(iv, true),
+      fut: null,
+      hv: hvm(5, series),
+      nonTradingDays: NONE,
+    });
+    const n = ax.bars.length;
+    expect(lines[0]?.prog[n - 1]).toBe(1);
+    expect(lines[1]?.prog[n - 1]).toBe(1);
+    expect(lines[1]?.prog[n - 2]).toBe(0);
+    const m = sma(
+      series.map((x) => x.hv),
+      5,
+    );
+    expect(at(lines[1], n - 1)).toBe(m[m.length - 1]);
+    expect(cmpReadout(ax, '1d', defs, lines, null).progress).toBe(true);
+  });
+
+  it('左の追加読み込みの後の MA は増えた足の全体で計算した値（EMA は始点で値が変わる）', () => {
+    const more = ohlcBars(200, futAt, '2029-09-03');
+    const tail = more.slice(60);
+    const defs = cmpDefs([{ kind: 'fut', ma: 'ema', p: 20 }]);
+    const run = (bars: typeof more) =>
+      cmpLines({
+        axis: cmpAxis(null, bars),
+        tf: '1d',
+        defs,
+        iv: null,
+        fut: inp(bars),
+        hv: null,
+        nonTradingDays: NONE,
+      })[0];
+    const before = run(tail);
+    const after = run(more);
+    const want = ema(
+      more.map((b) => b.c),
+      20,
+    );
+    more.forEach((_, k) => {
+      expect(at(after, k)).toBe(want[k]);
+    });
+    // 同じ時刻（tail の 25 本目 = more の 85 本目）の EMA は始点が違うので変わる
+    expect(at(before, 25)).not.toBe(at(after, 85));
+    expect(Math.abs((at(before, 25) as number) - (at(after, 85) as number))).toBeGreaterThan(0);
+  });
+});
+
+describe('比較の系列の設定: 規則と操作（#440 AC4）', () => {
+  const defsOf = (ps: CmpPick[]) => cmpDefs(ps);
+  it('cmpCanAdd: 4 本目・単位 3 種・同じ設定・同じ種類の 3 本目を拒み、設定違いの 2 本目は許す', () => {
+    // 同じ種類の設定違い
+    expect(cmpCanAdd(defsOf([{ kind: 'fut' }]), cmpDef({ kind: 'fut', ma: 'ema', p: 20 }))).toBe(
+      true,
+    );
+    expect(cmpCanAdd(defsOf([{ kind: 'hv', n: 20 }]), cmpDef({ kind: 'hv', n: 60 }))).toBe(true);
+    // 同じ設定
+    expect(
+      cmpCanAdd(
+        defsOf([{ kind: 'fut', ma: 'ema', p: 20 }]),
+        cmpDef({ kind: 'fut', ma: 'ema', p: 20 }),
+      ),
+    ).toBe(false);
+    expect(cmpCanAdd(defsOf([{ kind: 'hv', n: 20 }]), cmpDef({ kind: 'hv', n: 20 }))).toBe(false);
+    // 同じ種類の 3 本目
+    expect(
+      cmpCanAdd(
+        defsOf([{ kind: 'fut' }, { kind: 'fut', f: 'h' }]),
+        cmpDef({ kind: 'fut', ma: 'sma', p: 5 }),
+      ),
+    ).toBe(false);
+    // 4 本目
+    expect(
+      cmpCanAdd(
+        defsOf([{ kind: 'fut' }, { kind: 'fut', f: 'h' }, { kind: 'iv' }]),
+        cmpDef({ kind: 'hv', n: 5 }),
+      ),
+    ).toBe(false);
+    // 単位 3 種（架空の単位）
+    const x: CmpSeriesDef = { ...cmpDef({ kind: 'hv', n: 5 }), key: 'x', unit: 'x' };
+    expect(cmpCanAdd(defsOf([{ kind: 'iv' }, { kind: 'fut' }]), x)).toBe(false);
+    // 読みも同じ規則
+    expect(cmpReadPicks([{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }])).toEqual([
+      { kind: 'fut' },
+      { kind: 'fut', ma: 'ema', p: 20 },
+    ]);
+    expect(
+      cmpReadPicks([
+        { kind: 'hv', n: 20 },
+        { kind: 'hv', n: 60 },
+        { kind: 'hv', n: 5 },
+      ]),
+    ).toBeNull();
+  });
+
+  it('thin は defs の順で同じ種類の 2 本目', () => {
+    const d = cmpDefs([{ kind: 'hv', n: 60 }, { kind: 'iv' }, { kind: 'hv', n: 20 }]);
+    expect(d.map((x) => x.thin)).toEqual([false, false, true]);
+    const bars = ohlcBars(30, ivAt);
+    const ax = cmpAxis(bars, null);
+    const lines = cmpLines({
+      axis: ax,
+      tf: '1d',
+      defs: d,
+      iv: inp(bars),
+      fut: null,
+      hv: null,
+      nonTradingDays: NONE,
+    });
+    expect(lines.map((l) => l.thin)).toEqual([false, false, true]);
+    const m = cmpChartModel({
+      axis: ax,
+      tf: '1d',
+      lines,
+      axes: cmpAxes(d),
+      viewport: [-0.5, 30.5],
+      width: 400,
+      height: 200,
+    });
+    expect(m.paths.map((x) => x.thin)).toEqual([false, false, true]);
+    expect(cmpReadout(ax, '1d', d, lines, null).items.map((x) => x.thin)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('トグル: その種類が 1 本以上あれば全部外す（残り 0 本は同じ参照）・無ければ既定の設定で 1 本足す', () => {
+    const two: readonly CmpPick[] = [{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }];
+    expect(cmpToggle(two, 'fut')).toBe(two);
+    expect(cmpToggleEnabled(two, 'fut')).toBe(false);
+    const three = cmpToggle(two, 'iv');
+    expect(three).toEqual([...two, { kind: 'iv' }]);
+    expect(cmpToggle(three, 'fut')).toEqual([{ kind: 'iv' }]);
+    // 3 本ある → 足せない
+    expect(cmpToggle(three, 'hv')).toBe(three);
+    expect(cmpToggleEnabled(three, 'hv')).toBe(false);
+    const hv2: readonly CmpPick[] = [
+      { kind: 'hv', n: 20 },
+      { kind: 'hv', n: 60, ma: 'sma', p: 5 },
+    ];
+    expect(cmpToggle(hv2, 'fut')).toEqual([...hv2, { kind: 'fut' }]);
+  });
+
+  it('[もう 1 本]: IV・先物は同じ値で MA なし → EMA20 → SMA20、HV は 60 → 20 → 10 → 5 の元と違う N。拒む条件は同じ参照', () => {
+    const f1: readonly CmpPick[] = [{ kind: 'fut', f: 'h' }];
+    expect(cmpAddSibling(f1, 0)).toEqual([...f1, { kind: 'fut', f: 'h', ma: 'ema', p: 20 }]);
+    const f2: readonly CmpPick[] = [{ kind: 'fut', ma: 'sma', p: 50 }];
+    expect(cmpAddSibling(f2, 0)).toEqual([...f2, { kind: 'fut' }]);
+    const h60: readonly CmpPick[] = [{ kind: 'hv', n: 60, ma: 'ema', p: 5 }];
+    expect(cmpAddSibling(h60, 0)).toEqual([...h60, { kind: 'hv', n: 20 }]);
+    const h20: readonly CmpPick[] = [{ kind: 'iv' }, { kind: 'hv', n: 20 }];
+    expect(cmpAddSibling(h20, 1)).toEqual([...h20, { kind: 'hv', n: 60 }]);
+    // 3 本ある
+    const full: readonly CmpPick[] = [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }];
+    expect(cmpAddSibling(full, 2)).toBe(full);
+    // 同じ種類が 2 本ある
+    const pair: readonly CmpPick[] = [{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }];
+    expect(cmpAddSibling(pair, 0)).toBe(pair);
+    // 範囲外
+    expect(cmpAddSibling(f1, 3)).toBe(f1);
+  });
+
+  it('[外す]: i 番目を外す。最後の 1 本・範囲外は同じ参照', () => {
+    const one: readonly CmpPick[] = [{ kind: 'iv' }];
+    expect(cmpRemoveAt(one, 0)).toBe(one);
+    const two: readonly CmpPick[] = [{ kind: 'iv' }, { kind: 'fut', ma: 'ema', p: 20 }];
+    expect(cmpRemoveAt(two, 0)).toEqual([{ kind: 'fut', ma: 'ema', p: 20 }]);
+    expect(cmpRemoveAt(two, 5)).toBe(two);
+  });
+
+  it('設定の変更: 正規形（終は省く・MA なしで期間も消す・MA の既定 20・SMA ⇄ EMA で期間を保つ）。重複・同じ値は同じ参照', () => {
+    const ps: readonly CmpPick[] = [{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }];
+    // 1 本目を EMA にすると 2 本目と同じ（EMA20）→ 同じ参照
+    expect(cmpUpdateAt(ps, 0, { ma: 'ema' })).toBe(ps);
+    expect(cmpUpdateAt(ps, 0, { ma: 'sma' })).toEqual([
+      { kind: 'fut', ma: 'sma', p: 20 },
+      { kind: 'fut', ma: 'ema', p: 20 },
+    ]);
+    expect(cmpUpdateAt(ps, 1, { p: 200 })).toEqual([
+      { kind: 'fut' },
+      { kind: 'fut', ma: 'ema', p: 200 },
+    ]);
+    const s200 = cmpUpdateAt(ps, 1, { p: 200 });
+    expect(cmpUpdateAt(s200, 1, { ma: 'sma' })).toEqual([
+      { kind: 'fut' },
+      { kind: 'fut', ma: 'sma', p: 200 },
+    ]);
+    // MA なしにすると p も消える（1 本目と同じになる → 同じ参照）
+    expect(cmpUpdateAt(ps, 1, { ma: null })).toBe(ps);
+    expect(cmpUpdateAt(ps, 1, { ma: null, f: 'l' })).toEqual([
+      { kind: 'fut' },
+      { kind: 'fut', f: 'l' },
+    ]);
+    // 終に戻すと f を省く
+    const hi: readonly CmpPick[] = [{ kind: 'iv', f: 'h' }];
+    const back = cmpUpdateAt(hi, 0, { f: 'c' });
+    expect(back).toEqual([{ kind: 'iv' }]);
+    expect(Object.keys(back[0] as object)).toEqual(['kind']);
+    // 同じ値
+    expect(cmpUpdateAt(hi, 0, { f: 'h' })).toBe(hi);
+    // MA なしの期間は効かない
+    expect(cmpUpdateAt(hi, 0, { p: 50 })).toBe(hi);
+    // HV の N（2 本目と同じ N は同じ参照）
+    const hv: readonly CmpPick[] = [
+      { kind: 'hv', n: 20 },
+      { kind: 'hv', n: 60 },
+    ];
+    expect(cmpUpdateAt(hv, 0, { n: 60 })).toBe(hv);
+    expect(cmpUpdateAt(hv, 0, { n: 5 })).toEqual([
+      { kind: 'hv', n: 5 },
+      { kind: 'hv', n: 60 },
+    ]);
+    // 結果は常に読める組
+    for (const r of [cmpUpdateAt(ps, 0, { ma: 'sma' }), cmpUpdateAt(hv, 0, { n: 5 })])
+      expect(cmpValidPicks([...r])).toBe(true);
+  });
+
+  it('系列の行の HV の日数: HV がちょうど 1 本のときだけ出し、N だけを替える（MA を保つ）', () => {
+    const one: readonly CmpPick[] = [{ kind: 'iv' }, { kind: 'hv', n: 20, ma: 'ema', p: 50 }];
+    expect(cmpHvN(one)).toBe(20);
+    expect(cmpSetHvN(one, 60)).toEqual([{ kind: 'iv' }, { kind: 'hv', n: 60, ma: 'ema', p: 50 }]);
+    const two: readonly CmpPick[] = [
+      { kind: 'hv', n: 20 },
+      { kind: 'hv', n: 60 },
+    ];
+    expect(cmpHvN(two)).toBeNull();
+    expect(cmpSetHvN(two, 5)).toBe(two);
+    expect(cmpHvN([{ kind: 'iv' }])).toBeNull();
+    expect(cmpHvWindows([{ kind: 'hv', n: 60 }, { kind: 'iv' }, { kind: 'hv', n: 5 }])).toEqual([
+      5, 60,
+    ]);
+    expect(
+      cmpHvWindows([
+        { kind: 'hv', n: 20 },
+        { kind: 'hv', n: 20, ma: 'sma', p: 5 },
+      ]),
+    ).toEqual([20]);
+  });
+});
+
+describe('比較の系列の設定: 名前とキー（#440 AC5）', () => {
+  it('名前は 種類 + 終以外の値 + MA。短い名前は MA を S / E に縮める', () => {
+    const cases: [CmpPick, string, string][] = [
+      [{ kind: 'iv' }, 'IV', 'IV'],
+      [{ kind: 'iv', f: 'h' }, 'IV 高', 'IV 高'],
+      [{ kind: 'fut', ma: 'ema', p: 20 }, '先物 EMA20', '先物 E20'],
+      [{ kind: 'fut', f: 'l', ma: 'sma', p: 200 }, '先物 安 SMA200', '先物 安 S200'],
+      [{ kind: 'hv', n: 60, ma: 'ema', p: 5 }, 'HV60 EMA5', 'HV60 E5'],
+      [{ kind: 'iv', f: 'o' }, 'IV 始', 'IV 始'],
+    ];
+    for (const [p, name, short] of cases) {
+      expect(cmpDef(p).name).toBe(name);
+      expect(cmpDef(p).short).toBe(short);
+    }
+  });
+
+  it('キーは設定ごとに一意（#439 の既定の系列の iv・fut は同じ）', () => {
+    expect(cmpPickKey({ kind: 'iv' })).toBe('iv');
+    expect(cmpPickKey({ kind: 'fut' })).toBe('fut');
+    expect(cmpPickKey({ kind: 'fut', f: 'h', ma: 'ema', p: 20 })).toBe('fut:h:ema20');
+    expect(cmpPickKey({ kind: 'hv', n: 60 })).toBe('hv60');
+    expect(cmpPickKey({ kind: 'hv', n: 60, ma: 'ema', p: 5 })).toBe('hv60:ema5');
+    const all: CmpPick[] = [];
+    for (const f of FIELDS)
+      for (const ma of [undefined, 'sma', 'ema'] as const)
+        for (const p of ma ? PERIODS : [undefined]) {
+          const fp = f === 'c' ? {} : { f };
+          const mp = ma && p ? { ma, p } : {};
+          all.push({ kind: 'iv', ...fp, ...mp }, { kind: 'fut', ...fp, ...mp });
+        }
+    for (const n of [5, 10, 20, 60] as const)
+      for (const ma of [undefined, 'sma', 'ema'] as const)
+        for (const p of ma ? PERIODS : [undefined])
+          all.push({ kind: 'hv', n, ...(ma && p ? { ma, p } : {}) });
+    const keys = all.map(cmpPickKey);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('読み取りの行を色の見本だけにする（< 520px）のは、値か MA を持つ系列が 2 本以上のとき', () => {
+    expect(cmpReadoutDense(cmpDefs([{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }]))).toBe(
+      false,
+    );
+    expect(cmpReadoutDense(cmpDefs([{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }]))).toBe(
+      false,
+    );
+    expect(
+      cmpReadoutDense(
+        cmpDefs([
+          { kind: 'iv', f: 'h', ma: 'sma', p: 200 },
+          { kind: 'hv', n: 60, ma: 'ema', p: 200 },
+          { kind: 'fut', f: 'l', ma: 'ema', p: 200 },
+        ]),
+      ),
+    ).toBe(true);
+  });
+
+  it('保存の読み: ma と p は両方あるか両方無いか・候補の期間だけ・null は不正', () => {
+    expect(cmpReadPicks([{ kind: 'fut', ma: 'ema' }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'fut', p: 20 }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'fut', ma: 'ema', p: 15 }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'fut', ma: 'wma', p: 20 }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'fut', ma: null, p: null }])).toBeNull();
+    expect(cmpReadPicks([{ kind: 'hv', n: 20, ma: 'sma', p: 200 }])).toEqual([
+      { kind: 'hv', n: 20, ma: 'sma', p: 200 },
+    ]);
+    expect(
+      sameCmpPicks([{ kind: 'fut', ma: 'ema', p: 20 }], [{ kind: 'fut', ma: 'ema', p: 50 }]),
+    ).toBe(false);
+  });
+});
+
+describe('#440 レビュー N1: 設定のブロックの安定した id（cmpBlockIds）', () => {
+  const seq = (start: number) => {
+    let n = start;
+    return () => n++;
+  };
+  const fut: CmpPick = { kind: 'fut' };
+  const futE: CmpPick = { kind: 'fut', ma: 'ema', p: 20 };
+  const iv: CmpPick = { kind: 'iv' };
+  it('1 本の設定を変えても（本数が同じ）全部の id を継ぐ', () => {
+    const prev = [iv, fut];
+    const next = cmpUpdateAt(prev, 1, { f: 'h' });
+    expect(next).not.toBe(prev);
+    expect(cmpBlockIds(prev, [7, 8], next, seq(100))).toEqual([7, 8]);
+  });
+  it('同じ種類の 1 本目を外すと、残った 2 本目は自分の id のまま（外したブロックの id を継がない）', () => {
+    const prev = [fut, futE, iv];
+    const next = cmpRemoveAt(prev, 0);
+    expect(next).toEqual([futE, iv]);
+    expect(cmpBlockIds(prev, [1, 2, 3], next, seq(100))).toEqual([2, 3]);
+  });
+  it('足した系列は新しい id、ほかは継ぐ', () => {
+    const prev = [fut, iv];
+    const next = cmpAddSibling(prev, 0);
+    const ids = cmpBlockIds(prev, [1, 2], next, seq(100));
+    expect(ids).toHaveLength(3);
+    expect(ids[next.indexOf(fut)]).toBe(1);
+    expect(ids[next.indexOf(iv)]).toBe(2);
+    expect(ids.filter((id) => id >= 100)).toHaveLength(1);
+  });
+});
+
+describe('#439 レビュー N8 / #440 レビュー B1: 読み込み中の値の字（compare.css に規則が残っている）', () => {
+  const fs = (
+    globalThis as unknown as {
+      process: { getBuiltinModule(id: 'node:fs'): { readFileSync(p: URL, enc: 'utf8'): string } };
+    }
+  ).process.getBuiltinModule('node:fs');
+  it('.cmp-ro > .v.pending は弱い字（--ink-3）・本文の字体', () => {
+    const css = fs.readFileSync(new URL('../../ui/next/css/compare.css', import.meta.url), 'utf8');
+    const m = /\.cmp-ro > \.v\.pending \{([^}]*)\}/.exec(css);
+    expect(m).not.toBeNull();
+    expect(m?.[1]).toContain('color: var(--ink-3)');
+    expect(m?.[1]).toContain('font-family: var(--font)');
   });
 });

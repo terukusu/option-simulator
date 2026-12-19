@@ -15,6 +15,7 @@ import {
   techParamsOfPrefs,
   techParamsOr,
 } from '../../ui/prefs';
+import type { CmpPick } from '../../ui/view/compare';
 
 /** #81: 端末の設定（option-simulator.prefs。版 1: テーマ + #131 の証拠金）。作業の保存とは別のキー。 */
 const M0 = DEFAULT_MARGIN_PREFS;
@@ -710,5 +711,91 @@ describe('#439 比較のパネルの重ねる系列（compare）', () => {
     // 不正な組は書かない
     const bad = serializePrefs({ ...p, compare: [{ kind: 'iv' }, { kind: 'iv' }] });
     expect(JSON.parse(bad).compare).toBeUndefined();
+  });
+});
+
+describe('#440 比較の系列の設定（compare の f・ma・p）', () => {
+  const base = { schema_version: 1, theme: 'dark', capital_yen: 3_000_000 };
+  const read = (compare: unknown) => readPrefs(JSON.stringify({ ...base, compare })).prefs;
+  const write = (compare: unknown) =>
+    JSON.parse(
+      serializePrefs({ ...readPrefs(JSON.stringify(base)).prefs, compare: compare as CmpPick[] }),
+    ).compare;
+
+  it('#439 の形の値はそのまま読め、既定の設定の系列は #439 と同じ形で書き戻る', () => {
+    for (const v of [
+      [{ kind: 'fut' }],
+      [{ kind: 'hv', n: 60 }, { kind: 'fut' }],
+      [{ kind: 'iv' }, { kind: 'hv', n: 5 }, { kind: 'fut' }],
+      [{ kind: 'hv', n: 20 }],
+    ]) {
+      const p = read(v);
+      expect(p.compare).toEqual(v);
+      const text = serializePrefs(p);
+      expect(text).toContain(JSON.stringify(v));
+      expect(JSON.parse(text).compare).toEqual(v);
+    }
+    // 既定（IV と HV(20)）は書かない（#439 と同じ）
+    expect(read([{ kind: 'iv' }, { kind: 'hv', n: 20 }]).compare).toBeUndefined();
+  });
+
+  it('f・ma・p つきの往復・同じ種類 2 本。終（f: c）は省いて書く。版は 1 のまま', () => {
+    const v = [
+      { kind: 'fut', f: 'h', ma: 'ema', p: 200 },
+      { kind: 'fut' },
+      { kind: 'hv', n: 60, ma: 'sma', p: 5 },
+    ];
+    const p = read(v);
+    expect(p.compare).toEqual(v);
+    const text = serializePrefs(p);
+    expect(JSON.parse(text).schema_version).toBe(1);
+    expect(JSON.parse(text).compare).toEqual(v);
+    expect(readPrefs(text).prefs.compare).toEqual(v);
+    expect(write([{ kind: 'iv', f: 'c', ma: 'sma', p: 20 }])).toEqual([
+      { kind: 'iv', ma: 'sma', p: 20 },
+    ]);
+    expect(read([{ kind: 'iv', f: 'c' }, { kind: 'fut' }]).compare).toEqual([
+      { kind: 'iv' },
+      { kind: 'fut' },
+    ]);
+    expect(
+      write([
+        { kind: 'hv', n: 20 },
+        { kind: 'hv', n: 60 },
+      ]),
+    ).toEqual([
+      { kind: 'hv', n: 20 },
+      { kind: 'hv', n: 60 },
+    ]);
+  });
+
+  it('不正（知らない f・HV の f・ma だけ / p だけ・候補外の p・同じ設定の重複・同じ種類 3 本・4 本・単位 3 種）は既定「IV と HV」で既存のキーを消さない', () => {
+    for (const bad of [
+      [{ kind: 'fut', f: 'x' }],
+      [{ kind: 'hv', n: 20, f: 'c' }],
+      [{ kind: 'hv', n: 20, f: 'h' }],
+      [{ kind: 'fut', ma: 'ema' }],
+      [{ kind: 'fut', p: 20 }],
+      [{ kind: 'fut', ma: 'ema', p: 30 }],
+      [{ kind: 'fut', ma: null, p: null }],
+      [
+        { kind: 'fut', ma: 'ema', p: 20 },
+        { kind: 'fut', ma: 'ema', p: 20 },
+      ],
+      [{ kind: 'fut', f: 'c' }, { kind: 'fut' }],
+      [
+        { kind: 'hv', n: 5 },
+        { kind: 'hv', n: 20 },
+        { kind: 'hv', n: 60 },
+      ],
+      [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }, { kind: 'fut', f: 'h' }],
+      [{ kind: 'iv' }, { kind: 'fut' }, { kind: 'opt' }],
+    ]) {
+      const p = read(bad);
+      expect(p.compare).toBeUndefined();
+      expect(p.theme).toBe('dark');
+      expect(p.margin.capitalYen).toBe(3_000_000);
+      expect(write(bad)).toBeUndefined();
+    }
   });
 });

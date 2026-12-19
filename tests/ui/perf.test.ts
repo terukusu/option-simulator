@@ -157,7 +157,14 @@ import {
 import { stepBy } from '../../ui/view/stepper';
 import { tabsModel } from '../../ui/view/tabs';
 import { M1, M2, makeMarket, touchMonthsOfMarket } from '../support/market';
-import { BUDGET_MS, expectWithinBudget, RECORD_RUNS, record } from '../support/perf';
+import {
+  BUDGET_MS,
+  DEFAULT_BUDGET_MS,
+  expectWithinBudget,
+  measure,
+  RECORD_RUNS,
+  record,
+} from '../support/perf';
 import { PERF_LEGS } from '../support/perfPosition';
 import { barsAt, jst } from '../support/synthIv';
 import { realisticSet, synthFactors } from '../support/synthJscc';
@@ -1833,7 +1840,7 @@ describe('性能（#79 IV 推移の 1 フレーム）', () => {
       defs,
       iv: { bars, inProgress: true },
       fut: { bars: futs, inProgress: true },
-      hv,
+      hv: new Map([[20 as const, hv]]),
       nonTradingDays: ntd,
     };
     const lines = cmpLines(linesIn);
@@ -1888,6 +1895,56 @@ describe('性能（#79 IV 推移の 1 フレーム）', () => {
       },
       { warmup: 5, runs: RECORD_RUNS },
     );
+  });
+
+  // #440 AC7: 系列ごとの値と MA（先物 EMA200・先物 高・IV SMA20。MA つき 2 本を含む 3 本）のパンの 1 フレーム。MA は
+  // cmpLines（足・定義が変わったときだけ）の中だけで計算し、パンでは計算し直さない
+  it(`#440 比較: 1 分足 1 万本 × 3 系列（MA つき 2 本）のパンの 1 フレーム（cmpChartModel。${BUDGET_MS} ms 以内）と MA を含む線の計算（200 ms 以内）`, () => {
+    const defs = cmpDefs([
+      { kind: 'fut', ma: 'ema', p: 200 },
+      { kind: 'fut', f: 'h' },
+      { kind: 'iv', ma: 'sma', p: 20 },
+    ]);
+    const axes = cmpAxes(defs);
+    const axis = cmpAxis(bars, futs);
+    const linesIn = {
+      axis,
+      tf: '1m' as const,
+      defs,
+      iv: { bars, inProgress: true },
+      fut: { bars: futs, inProgress: true },
+      hv: null,
+      nonTradingDays: ntd,
+    };
+    const lines = cmpLines(linesIn);
+    expect(lines.map((l) => l.thin)).toEqual([false, true, false]);
+    const cfull = ivFullDomain(axis.bars.length);
+    let tick = 0;
+    const frame = () => {
+      tick = (tick + 1) % 40;
+      const m = cmpChartModel({
+        axis,
+        tf: '1m',
+        lines,
+        axes,
+        viewport: [cfull[0] + tick, cfull[1] - 40 + tick],
+        width: 900,
+        height: 420,
+      });
+      return m.paths.reduce((a, x) => a + x.d.length, 0);
+    };
+    expect(frame()).toBeGreaterThan(1000);
+    expectWithinBudget('#440 比較のパン（3 系列・MA つき 2 本）', frame, { warmup: 10, runs: 30 });
+    // 線の計算（横軸の和集合 + 値の選択 + SMA / EMA。読み込み・足の切替・設定の変更のときだけ）は npm test の予算で
+    // （npm run perf の 16 ms では判定しない = 1 フレームの処理ではない。判定は常に既定の 200 ms）
+    const lr = measure(() => cmpLines({ ...linesIn, axis: cmpAxis(bars, futs) }).length, {
+      warmup: 3,
+      runs: 10,
+    });
+    console.info(
+      `#440 比較の横軸と線（MA つき 2 本を含む 3 本）: 最小 ${lr.min.toFixed(2)} ms / 中央値 ${lr.median.toFixed(2)} ms（閾値 ${DEFAULT_BUDGET_MS} ms）`,
+    );
+    expect(lr.min).toBeLessThan(DEFAULT_BUDGET_MS);
   });
 });
 

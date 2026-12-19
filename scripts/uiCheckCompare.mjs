@@ -8,6 +8,10 @@
 //                                            戻る・カーソルの読み取りと左右の札・比較の足を変えても IV 推移の足は同じ・
 //                                            先物 / 日次の 503 で残りを描いたまま「〈名前〉を読めません」+ [再試行]・板なし・
 //                                            要求の回数（起動で 0・開いて各 1 回以内・10 秒で増えない）・仮の HV。--flows にも入る
+// #440（系列の設定）: --compare に最も混む組（IV 高 SMA200・HV60 EMA200・先物 安 EMA200）と HV が 1 本の組（HV の日数の Seg）の
+//   各行と、設定の吹き出しを開いた状態（360×780 peek / full・390×844・768×1024・1440×900。箱が窓の中・中の Seg / ボタンが切れない・
+//   当たり 24px 以上・Esc で閉じる）。--compare --flows に [系列の設定] の手順（MA・[もう 1 本]・aria-disabled・Esc / 戻る・
+//   再読み込み・IV 推移 / 先物推移の線が変わらない）
 
 /** @param {Record<string, any>} h uiCheck.mjs の共通の手続きと定数 */
 export function compareChecks(h) {
@@ -39,6 +43,16 @@ export function compareChecks(h) {
   ];
   /** IV・HV(20)・先物の 3 本（端末の設定の compare） */
   const CMP_ALL3 = [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }];
+  /** #440 最も混む組（名前が最も長い 3 本） */
+  const CMP_DENSE = [
+    { kind: 'iv', f: 'h', ma: 'sma', p: 200 },
+    { kind: 'hv', n: 60, ma: 'ema', p: 200 },
+    { kind: 'fut', f: 'l', ma: 'ema', p: 200 },
+  ];
+  /** #440 HV が 1 本の組（系列の行に HV の日数の Seg が出る） */
+  const CMP_HV1 = [{ kind: 'hv', n: 20 }, { kind: 'fut' }];
+  /** #440 同じ種類 2 本の組（2 本目は細い線） */
+  const CMP_PAIR = [{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }, { kind: 'iv' }];
   const cmpStats = { pass: 0, total: 0 };
 
   /** 市場の見え方を開く（PC は市場の Seg、それ以外は IV のパネルの見出しの Seg。スマホはシートも作る） */
@@ -99,6 +113,8 @@ export function compareChecks(h) {
           if ((n.textContent ?? '').trim() === '') continue;
           const p = n.parentElement;
           if (!p || p.getClientRects().length === 0) continue;
+          // 読み上げだけの名前（< 400px の .nm-full。1px に切った絶対配置）は見た目の行に数えない（#440）
+          if (getComputedStyle(p).position === 'absolute') continue;
           const r = document.createRange();
           r.selectNodeContents(n);
           for (const q of r.getClientRects())
@@ -152,6 +168,13 @@ export function compareChecks(h) {
         units: [...(svg?.querySelectorAll('text.cmp-unit') ?? [])].map((t) => t.textContent ?? ''),
         yTags: tags.map((t) => ({ text: t.textContent ?? '', inside: inside(t) })),
         readout: [...sec.querySelectorAll('.cmp-ro > .v')].map((v) => (v.textContent ?? '').trim()),
+        // 読み取りの名前（全文 = 読み上げの名前）と title（#440）
+        names: [...sec.querySelectorAll('.cmp-ro > .v .nm-full')].map((v) => v.textContent ?? ''),
+        titles: [...sec.querySelectorAll('.cmp-ro > .v')].map((v) => v.getAttribute('title') ?? ''),
+        hvn: vis(sec.querySelector('.cmp-series .cmp-hvn')),
+        // HV の日数の Seg を行に出す枠の幅（.panel-body ≥ 350px。css/compare.css）
+        hvnRoom: (sec.querySelector('.panel-body')?.clientWidth ?? 0) >= 350,
+        thin: lines.map((p) => getComputedStyle(p).strokeWidth),
         badge: (sec.querySelector('.cmp-failed')?.textContent ?? '').trim(),
         pressed: [...sec.querySelectorAll('.cmp-series .chip[aria-pressed="true"]')].map((b) =>
           (b.textContent ?? '').trim(),
@@ -165,7 +188,7 @@ export function compareChecks(h) {
   }
 
   /** AC5: 比較（3 本）の各行が 1 行で切れない・描画域 ≥ 80px・左右の目盛りが svg の内側・円の整数 */
-  async function cmpLayoutCheck(page, label) {
+  async function cmpLayoutCheck(page, label, want = { lines: 3, units: '%,円', hvn: null }) {
     const r = await cmpState(page);
     cmpStats.total++;
     const bad = [];
@@ -173,13 +196,17 @@ export function compareChecks(h) {
     else {
       bad.push(...r.cut);
       if (r.height < 80) bad.push(`描画域の高さ ${r.height}px`);
-      if (r.lines !== 3) bad.push(`線 ${r.lines} 本`);
+      if (r.lines !== want.lines) bad.push(`線 ${r.lines} 本`);
+      // HV が 1 本の組は枠が 350px 以上なら行に HV の日数の Seg（狭い枠は設定の中だけ）
+      const hvnWant = want.hvn === true ? r.hvnRoom : want.hvn;
+      if (hvnWant !== null && r.hvn !== hvnWant)
+        bad.push(`HV の日数の Seg ${r.hvn ? 'あり' : 'なし'}`);
       if (!r.ticksInside) bad.push('目盛りの文字が svg の外');
       if (r.left.length < 2 || r.right.length < 2)
         bad.push(`目盛り 左 ${r.left.length}・右 ${r.right.length}`);
       if (!r.right.every((t) => /^\d{1,3}(,\d{3})*$/.test(t)))
         bad.push(`右の目盛り ${r.right.join(' ')}`);
-      if (r.units.join(',') !== '%,円') bad.push(`単位の札 ${r.units.join(',')}`);
+      if (r.units.join(',') !== want.units) bad.push(`単位の札 ${r.units.join(',')}`);
     }
     const ok = bad.length === 0;
     if (ok) cmpStats.pass++;
@@ -246,6 +273,36 @@ export function compareChecks(h) {
           await cmpLayoutCheck(page, `${lbl} ${w}x${h}`);
           await cmpHeadCheck(page, `${lbl} ${w}x${h}`);
         }
+        // #440: 最も混む組・HV が 1 本の組（端末の設定を書き換えて読み直す）
+        for (const [name, picks, want] of [
+          ['最も混む組', CMP_DENSE, { lines: 3, units: '%,円', hvn: true }],
+          ['HV 1 本', CMP_HV1, { lines: 2, units: '%,円', hvn: true }],
+        ]) {
+          await page.evaluate(
+            ([k, v]) => localStorage.setItem(k, v),
+            [PREFS_KEY, prefsText(theme, { compare: picks })],
+          );
+          await page.reload();
+          await waitReady(page, 'next');
+          for (const sheet of w <= PHONE_MAX ? ['peek', 'full'] : [null]) {
+            await openCmp(page, w, sheet ?? 'peek');
+            const lbl = `#440 ${theme} 比較 ${name}${sheet ? ` ${sheet}` : ''}`;
+            await report(
+              page,
+              lbl,
+              w,
+              h,
+              `cmp440-${name === 'HV 1 本' ? 'hv1' : 'dense'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
+            );
+            await cmpLayoutCheck(page, `${lbl} ${w}x${h}`, want);
+          }
+        }
+        await page.evaluate(
+          ([k, v]) => localStorage.setItem(k, v),
+          [PREFS_KEY, prefsText(theme, { compare: CMP_ALL3 })],
+        );
+        await page.reload();
+        await waitReady(page, 'next');
         // 見出し: スマイル（拡大の Seg あり = 最も混む）・IV 推移・先物推移
         for (const text of ['スマイル', 'IV 推移', '先物']) {
           await openMarketView(page, w, text);
@@ -255,7 +312,127 @@ export function compareChecks(h) {
         await ctx.close();
       }
     }
-    console.log(`比較の検査（#439）: ${cmpStats.pass} / ${cmpStats.total} 状態で pass`);
+    await cmpSetSweep();
+    console.log(`比較の検査（#439・#440）: ${cmpStats.pass} / ${cmpStats.total} 状態で pass`);
+  }
+
+  /** 系列の設定の吹き出しを開く（開いていなければ） */
+  async function openCmpSet(page) {
+    const btn = page.locator('section.smile .cmp-set-btn');
+    if ((await btn.getAttribute('aria-expanded')) !== 'true') await btn.click();
+    await page.waitForTimeout(200);
+  }
+
+  /** #440 AC8: 設定を開いた状態の吹き出し（窓の中・横スクロール 0・中の部品が切れない・当たり 24px 以上） */
+  async function cmpSetLayout(page, label) {
+    const r = await page.evaluate(() => {
+      const pop = document.querySelector('section.smile .popover.cmp-set');
+      if (!pop || pop.hidden || pop.getClientRects().length === 0) return null;
+      const b = pop.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const items = [...pop.querySelectorAll('.seg > button, .chip, .k')].filter(
+        (e) => e.getClientRects().length > 0,
+      );
+      const cut = items.filter((e) => {
+        const q = e.getBoundingClientRect();
+        return (
+          e.scrollWidth > e.clientWidth + 0.5 || q.left < b.left - 0.5 || q.right > b.right + 0.5
+        );
+      });
+      const small = items
+        .filter((e) => e.matches('button'))
+        .filter((e) => {
+          const q = e.getBoundingClientRect();
+          return q.width < 24 || q.height < 24;
+        });
+      // 中心が押せる（ほかの要素に覆われない）か
+      const covered = items
+        .filter((e) => e.matches('button'))
+        .filter((e) => {
+          const q = e.getBoundingClientRect();
+          const cy = q.top + q.height / 2;
+          if (cy < 0 || cy > vh) return false;
+          const hit = document.elementFromPoint(q.left + q.width / 2, cy);
+          return !(hit && (hit === e || e.contains(hit)));
+        });
+      const name = (e) => (e.textContent ?? '').trim().slice(0, 8) || e.getAttribute('aria-label');
+      return {
+        box: [b.left, b.top, b.right, b.bottom].map((v) => Math.round(v)),
+        inWindow: b.left >= -0.5 && b.top >= -0.5 && b.right <= vw + 0.5 && b.bottom <= vh + 0.5,
+        hScroll: pop.scrollWidth > pop.clientWidth + 0.5,
+        cut: cut.map(name),
+        small: small.map(name),
+        covered: covered.map(name),
+        blocks: pop.querySelectorAll('.cmp-set-blk').length,
+      };
+    });
+    cmpStats.total++;
+    const bad = [];
+    if (!r) bad.push('吹き出しが見えない');
+    else {
+      if (!r.inWindow) bad.push(`箱 ${r.box.join(',')} が窓の外`);
+      if (r.hScroll) bad.push('吹き出しの横スクロール');
+      if (r.cut.length) bad.push(`切れ ${r.cut.join(',')}`);
+      if (r.small.length) bad.push(`24px 未満 ${r.small.join(',')}`);
+      if (r.covered.length) bad.push(`覆われる ${r.covered.join(',')}`);
+    }
+    const ok = bad.length === 0;
+    if (ok) cmpStats.pass++;
+    else fail();
+    console.log(
+      `${label}: 系列の設定 ${r ? `箱 ${r.box.join(',')}・ブロック ${r.blocks}` : '-'} ${ok ? 'pass' : `${bad.join('・')}  ← NG`}`,
+    );
+  }
+
+  /** #440 AC8: 設定を開いた状態（360×780 peek / full・390×844・768×1024・1440×900 × ダーク / ライト × 最も混む組・同じ種類 2 本） */
+  async function cmpSetSweep() {
+    const sizes = [
+      [360, 780],
+      [390, 844],
+      [768, 1024],
+      [1440, 900],
+    ];
+    for (const [w, h] of sizes) {
+      for (const theme of ['dark', 'light']) {
+        for (const [name, picks] of [
+          ['最も混む組', CMP_DENSE],
+          ['同じ種類 2 本', CMP_PAIR],
+        ]) {
+          const ctx = await newContext(
+            { width: w, height: h },
+            { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText(theme, { compare: picks }) },
+          );
+          const page = await ctx.newPage();
+          await page.goto(pageUrl('next'));
+          await waitReady(page, 'next');
+          for (const sheet of w <= PHONE_MAX && w === 360 ? ['peek', 'full'] : [null]) {
+            await openCmp(page, w, sheet ?? 'peek');
+            await openCmpSet(page);
+            const lbl = `#440 ${theme} 系列の設定 ${name}${sheet ? ` ${sheet}` : ''}`;
+            await report(
+              page,
+              lbl,
+              w,
+              h,
+              `cmpset-${name === '同じ種類 2 本' ? 'pair' : 'dense'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
+            );
+            await cmpSetLayout(page, `${lbl} ${w}x${h}`);
+            // Esc で閉じる
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(150);
+            const closed = await page
+              .locator('section.smile .cmp-set-btn')
+              .getAttribute('aria-expanded');
+            cmpStats.total++;
+            if (closed === 'false') cmpStats.pass++;
+            else fail();
+            console.log(`${lbl} ${w}x${h}: Esc で閉じる ${closed === 'false' ? 'pass' : '← NG'}`);
+          }
+          await ctx.close();
+        }
+      }
+    }
   }
 
   /** 描画域の中ほどにカーソルを置く（マウスはホバー、タッチはタップ） */
@@ -571,7 +748,233 @@ export function compareChecks(h) {
       );
       await c5.close();
     }
+    await cmpSetFlows(vp);
     check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+  }
+
+  /** 市場のパネルの線の path の d（IV 推移・先物推移の線と EMA。比較の設定で変わらないこと） */
+  const marketPaths = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('section.smile svg path')]
+        .map((q) => `${q.getAttribute('class')}:${q.getAttribute('d')}`)
+        .join('|'),
+    );
+
+  /** 設定の吹き出しのブロック（名前の前方一致）の中のボタン */
+  const setBtn = (page, block, sel) =>
+    page.locator(`section.smile .popover.cmp-set .cmp-set-blk[aria-label="${block}"] ${sel}`);
+
+  /** #440 AC9: [系列の設定] の手順（360×780 タッチ・1440×900 マウス） */
+  async function cmpSetFlows(vp) {
+    const w = vp.width;
+    const touch = w <= PHONE_MAX;
+    const tag = `#440 系列の設定 ${w}x${vp.height}`;
+    const ctx = await newContext(
+      vp,
+      {
+        [WORKSPACE_KEY]: twoLegs,
+        [PREFS_KEY]: prefsText('dark', { compare: [{ kind: 'iv' }, { kind: 'fut' }] }),
+      },
+      'dark',
+      touch ? { hasTouch: true, isMobile: true } : {},
+    );
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    // IV 推移・先物推移の線を控える
+    await openMarketView(page, w, 'IV 推移');
+    await page.waitForSelector('section.smile .iv-wrap svg', { timeout: 10000 }).catch(() => null);
+    await page.waitForTimeout(400);
+    const ivPaths0 = await marketPaths(page);
+    await openMarketView(page, w, '先物');
+    await page.waitForTimeout(800);
+    const futPaths0 = await marketPaths(page);
+    await openCmp(page, w);
+    await page.waitForTimeout(300);
+    let st = await cmpState(page);
+    const futV0 = st?.readout[1] ?? '';
+    // (1) [系列の設定] → 先物の MA を EMA（期間は既定 20）
+    await openCmpSet(page);
+    const btn = page.locator('section.smile .cmp-set-btn');
+    check(
+      `${tag} [系列の設定] で吹き出しが開く（aria-expanded・ブロック 2）`,
+      (await btn.getAttribute('aria-expanded')) === 'true' &&
+        (await page.locator('section.smile .popover.cmp-set .cmp-set-blk').count()) === 2,
+    );
+    await setBtn(page, '先物', 'button[aria-label="指数移動平均（EMA）"]').click();
+    await page.waitForTimeout(300);
+    const p20 = await setBtn(page, '先物 EMA20', 'button[aria-label="20 本"]').getAttribute(
+      'aria-pressed',
+    );
+    st = await cmpState(page);
+    check(
+      `${tag} 先物の MA を EMA → 読み取りの名前「${st?.names[1]}」・期間 20・値が変わる（${futV0} → ${st?.readout[1]}）`,
+      st?.names[1] === '先物 EMA20' &&
+        st.titles[1] === '先物 EMA20' &&
+        p20 === 'true' &&
+        st.readout[1] !== futV0,
+    );
+    // (2) [もう 1 本] で先物の線が 2 本（2 本目は 1px）
+    await setBtn(page, '先物 EMA20', '.chip:text-is("もう 1 本")').click();
+    await page.waitForTimeout(400);
+    await page
+      .waitForFunction(
+        () =>
+          document.querySelectorAll('section.smile .cmp-wrap path.cmp-line.fut:not(.progress)')
+            .length === 2,
+        undefined,
+        { timeout: 5000 },
+      )
+      .catch(() => null);
+    const futW = await page.evaluate(() =>
+      [
+        ...document.querySelectorAll('section.smile .cmp-wrap path.cmp-line.fut:not(.progress)'),
+      ].map((q) => getComputedStyle(q).strokeWidth),
+    );
+    st = await cmpState(page);
+    check(
+      `${tag} [もう 1 本] で先物の線が 2 本（太さ ${futW.join(' / ')}）・名前 ${st?.names.join(' / ')}`,
+      futW.length === 2 &&
+        futW[0] === '1.75px' &&
+        futW[1] === '1px' &&
+        st?.names.join(',') === 'IV,先物 EMA20,先物',
+    );
+    // (3) 3 本の状態: [もう 1 本] がどれも aria-disabled・[HV] のトグルも aria-disabled・重複になる MA の選択肢も
+    const more = await page
+      .locator('section.smile .popover.cmp-set .chip:text-is("もう 1 本")')
+      .evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-disabled')));
+    const hvToggle = await page
+      .locator('section.smile .cmp-series > .chip:text-is("HV")')
+      .getAttribute('aria-disabled');
+    const dupEma = await setBtn(
+      page,
+      '先物',
+      'button[aria-label="指数移動平均（EMA）"]',
+    ).getAttribute('aria-disabled');
+    check(
+      `${tag} 3 本で [もう 1 本] ${more.join(',')}・[HV]（単位・本数）${hvToggle}・重複になる EMA ${dupEma} が aria-disabled`,
+      more.length === 3 &&
+        more.every((v) => v === 'true') &&
+        hvToggle === 'true' &&
+        dupEma === 'true',
+    );
+    // 押しても変わらない
+    const box3 = await page.evaluate(() => {
+      const r = document.querySelector('section.smile .popover.cmp-set')?.getBoundingClientRect();
+      return r
+        ? {
+            box: [r.left, r.top, r.right, r.bottom].map(Math.round).join(','),
+            inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+          }
+        : null;
+    });
+    check(`${tag} 3 本の吹き出しが窓の中（${box3?.box}）`, box3?.inside === true);
+    // aria-disabled の要素は Playwright の click が押せない扱いにするので、click の event を直接送る
+    await setBtn(page, '先物', 'button[aria-label="指数移動平均（EMA）"]').dispatchEvent('click');
+    await page.waitForTimeout(200);
+    st = await cmpState(page);
+    check(
+      `${tag} aria-disabled の EMA を押しても変わらない`,
+      st?.names.join(',') === 'IV,先物 EMA20,先物',
+    );
+    // (4) Esc で閉じてボタンへ戻る
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const esc = await page.evaluate(() => ({
+      open: document.querySelector('section.smile .cmp-set-btn')?.getAttribute('aria-expanded'),
+      focus: document.activeElement?.classList.contains('cmp-set-btn') ?? false,
+    }));
+    check(
+      `${tag} Esc で閉じてボタンへ戻る`,
+      esc.open === 'false' && esc.focus,
+      JSON.stringify(esc),
+    );
+    // 戻る 1 回で閉じる
+    await openCmpSet(page);
+    await page.goBack({ timeout: 5000 }).catch(() => null);
+    await page.waitForTimeout(250);
+    const back = await page.evaluate(() => ({
+      open: document.querySelector('section.smile .cmp-set-btn')?.getAttribute('aria-expanded'),
+      cmp: document.querySelector('section.smile')?.getAttribute('aria-label'),
+    }));
+    check(
+      `${tag} 戻る 1 回で閉じる（比較は開いたまま）`,
+      back.open === 'false' && back.cmp === '比較',
+      JSON.stringify(back),
+    );
+    // (5) 再読み込みで設定が残る
+    const saved = await page.evaluate((k) => localStorage.getItem(k), PREFS_KEY);
+    await page.reload();
+    await waitReady(page, 'next');
+    await openCmp(page, w);
+    st = await cmpState(page);
+    let cmpSaved = null;
+    try {
+      cmpSaved = JSON.parse(saved ?? '{}').compare ?? null;
+    } catch {
+      cmpSaved = null;
+    }
+    check(
+      `${tag} 再読み込みで設定が残る（${JSON.stringify(cmpSaved)}・名前 ${st?.names.join(' / ')}）`,
+      JSON.stringify(cmpSaved) ===
+        JSON.stringify([{ kind: 'iv' }, { kind: 'fut', ma: 'ema', p: 20 }, { kind: 'fut' }]) &&
+        st?.names.join(',') === 'IV,先物 EMA20,先物',
+    );
+    // (6) 比較で設定を変えても IV 推移・先物推移の線と EMA は変わらない
+    await openMarketView(page, w, 'IV 推移');
+    await page.waitForSelector('section.smile .iv-wrap svg', { timeout: 10000 }).catch(() => null);
+    await page.waitForTimeout(400);
+    const ivPaths1 = await marketPaths(page);
+    await openMarketView(page, w, '先物');
+    await page.waitForTimeout(800);
+    const futPaths1 = await marketPaths(page);
+    check(
+      `${tag} 比較の設定を変えても IV 推移・先物推移の線と EMA は同じ`,
+      ivPaths0.length > 0 &&
+        ivPaths1 === ivPaths0 &&
+        futPaths0.length > 0 &&
+        futPaths1 === futPaths0,
+      `IV ${ivPaths0.length}/${ivPaths1.length}・先物 ${futPaths0.length}/${futPaths1.length}`,
+    );
+    // (7) [外す]（レビュー N1）: 同じ種類の 1 本目（先物 EMA20）を外すと、吹き出しは開いたままフォーカスは中の最初のボタン
+    // （外したボタンの DOM を残った系列が継がない = フォーカスが残った系列の [外す] に乗らない）。Esc でボタンへ戻る
+    await openCmp(page, w);
+    await page.waitForTimeout(300);
+    await openCmpSet(page);
+    await setBtn(page, '先物 EMA20', '.chip:text-is("外す")').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    st = await cmpState(page);
+    const rm = await page.evaluate(() => {
+      const a = document.activeElement;
+      const pop = document.querySelector('section.smile .popover.cmp-set');
+      return {
+        open: document.querySelector('section.smile .cmp-set-btn')?.getAttribute('aria-expanded'),
+        first: a !== null && a === pop?.querySelector('.cmp-set-list button'),
+        text: a?.textContent ?? '',
+        block: a?.closest('.cmp-set-blk')?.getAttribute('aria-label') ?? '',
+      };
+    });
+    check(
+      `${tag} [外す] の後も吹き出しは開いたまま・フォーカスは中の最初のボタン（${rm.block} の ${rm.text}）・名前 ${st?.names.join(' / ')}`,
+      rm.open === 'true' && rm.first && rm.text !== '外す' && st?.names.join(',') === 'IV,先物',
+      JSON.stringify(rm),
+    );
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const esc2 = await page.evaluate(() => ({
+      open: document.querySelector('section.smile .cmp-set-btn')?.getAttribute('aria-expanded'),
+      focus: document.activeElement?.classList.contains('cmp-set-btn') ?? false,
+    }));
+    check(
+      `${tag} [外す] の後の Esc で閉じてボタンへ戻る`,
+      esc2.open === 'false' && esc2.focus,
+      JSON.stringify(esc2),
+    );
+    check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+    await ctx.close();
   }
 
   return { cmpSweep, cmpFlows };
