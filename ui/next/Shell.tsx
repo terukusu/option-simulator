@@ -6,11 +6,13 @@ import {
   grabDelta,
   leftView,
   MARKET_VIEWS,
+  MARKET_VIEWS_OPT,
   marketAttr,
   type PanelId,
   type ShellAction,
   type ShellState,
   SMILE_VIEWS,
+  SMILE_VIEWS_OPT,
   smileView,
   type Tier,
   visiblePanel,
@@ -50,7 +52,7 @@ const DOCK_IC: Record<PanelId, ComponentChildren> = {
  * 指標 · テール（見出し行 + .panel-body）は #86 の regions/Metrics.tsx を metrics で受ける。
  * 板・スマイル（見出し行 + .panel-body）は #85 の regions/Board.tsx・Smile.tsx を board / smile で受ける。
  * PC の見出しの市場の Seg（MARKET_VIEWS）はここで作って渡す（板・スマイルの見出し行の子。他の段階は null）。
- * スマホ・タブレットのスマイル（ドックの「IV」）のパネルには [IV 推移 | スマイル | 先物]（SMILE_VIEWS。#79・#130・#190）を渡す
+ * スマホ・タブレットのスマイル（ドックの「IV」）のパネルには [IV 推移 | スマイル | 先物 | 比較]（SMILE_VIEWS。#79・#130・#190・#439）を渡す
  * （板は null のまま）。IV 推移は section.smile の領域に描く（中身は呼び出し側が smileView(state, tier) で選ぶ）。
  * 出し分けは .layout の data-panel・data-sheet・data-market と CSS（style 属性を使わない）。
  * #135 で AI のチャット（regions/AiChat.tsx）を ai で受ける: スマホ・タブレットはドックの 6 つ目 / 5 つ目のパネル、
@@ -105,7 +107,7 @@ export function Shell(p: {
         <Seg
           label="市場"
           value={optOpen ? null : market}
-          options={MARKET_VIEWS}
+          options={optOpen ? MARKET_VIEWS_OPT : MARKET_VIEWS}
           onChange={(m) => send({ type: 'market', market: m })}
         />
       ) : null,
@@ -118,9 +120,9 @@ export function Shell(p: {
         marketSeg
       ) : (
         <Seg
-          label="IV 推移 / スマイル / 先物"
+          label="IV 推移 / スマイル / 先物 / 比較"
           value={smileValue === 'opt' ? null : smileValue}
-          options={SMILE_VIEWS}
+          options={smileValue === 'opt' ? SMILE_VIEWS_OPT : SMILE_VIEWS}
           onChange={(m) => send({ type: 'market', market: m })}
         />
       ),
@@ -161,9 +163,11 @@ export function Shell(p: {
             ? 'IV 推移'
             : smileValue === 'fut'
               ? '先物推移'
-              : smileValue === 'opt'
-                ? '銘柄の推移'
-                : 'スマイル'
+              : smileValue === 'cmp'
+                ? '比較'
+                : smileValue === 'opt'
+                  ? '銘柄の推移'
+                  : 'スマイル'
         }
       >
         {grabber('smile')}

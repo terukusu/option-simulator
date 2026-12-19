@@ -85,7 +85,13 @@ const G_REPLAY = {
 };
 const G_IV_HISTORY = {
   anchor: 'iv-推移atm-iv-の-30-日固定',
-  title: '10 章 市場: スマイル・IV 推移・先物推移・銘柄の推移 > IV 推移（ATM IV の 30 日固定）',
+  title:
+    '10 章 市場: スマイル・IV 推移・先物推移・銘柄の推移・比較 > IV 推移（ATM IV の 30 日固定）',
+};
+const G_COMPARE = {
+  anchor: '比較iv先物hv-を重ねる',
+  title:
+    '10 章 市場: スマイル・IV 推移・先物推移・銘柄の推移・比較 > 比較（IV・先物・HV を重ねる）',
 };
 const G_PRICE_MODEL = { anchor: '価格モデル', title: '16 章 計算の前提と単位 > 価格モデル' };
 const G_AXIS = {
@@ -201,12 +207,15 @@ export const GLOSSARY: readonly GlossaryTerm[] = [
     body: [
       'HV は原資産の実際の値動きから計算した変動率で、日々の騰落率の標準偏差を年率にしたもの。過去に実際にどれだけ動いたかを表す。',
       'IV（オプションの価格から逆算した、市場が織り込む変動率）と対になる。IV − HV はボラティリティ・プレミアムと呼ばれ、IV が HV より高いほど、オプションは実際の値動きに比べて高く値付けされている。',
-      'simulator の画面には HV を出さない。IV の水準は IV 推移（iv30）で見る。AI に「IV は HV に比べて高い？」のように聞くと、IV の過去の統計として HV（5・20・60 取引日）と IV − HV を計算して返す。',
+      '比較のパネルで HV(5・10・20・60) を IV と重ねて見られる（AI の `iv_stats` と同じ計算。同じ限月のフォワードの 1 営業日の対数変化の直近 N 本、年 245 取引日）。AI に「IV は HV に比べて高い？」のように聞くと、IV の過去の統計として HV（5・20・60 取引日）と IV − HV を計算して返す。',
     ],
     formula: 'HV ≒ 日々の騰落率の標準偏差 × √（1 年の営業日の数）',
     example: '例（架空の値）: 日々の騰落率の標準偏差が 1.2% なら HV ≒ 1.2% × √245 ≒ 18.8%',
-    where: ['画面には出ない（AI に聞くと IV の過去の統計として返す）'],
-    guide: G_IV_HISTORY,
+    where: [
+      '比較のパネル（HV(5・10・20・60)。IV と重ねる）',
+      'AI に聞くと IV の過去の統計として返す',
+    ],
+    guide: G_COMPARE,
     related: ['iv', 'iv30'],
   },
   {
@@ -631,10 +640,10 @@ export function termSearchText(t: GlossaryTerm): string {
   return [t.title, t.reading, ...t.aliases].join('\n');
 }
 
-/** ⓘ の吹き出しの末尾の「用語:」に並べる用語（6 か所。#190 で先物推移） */
+/** ⓘ の吹き出しの末尾の「用語:」に並べる用語（7 か所。#190 で先物推移、#439 で比較） */
 export const HINT_TERMS: Readonly<
   Record<
-    'scenario' | 'positions' | 'metrics' | 'stage' | 'ivHistory' | 'futHistory',
+    'scenario' | 'positions' | 'metrics' | 'stage' | 'ivHistory' | 'futHistory' | 'compare',
     readonly TermId[]
   >
 > = {
@@ -653,6 +662,7 @@ export const HINT_TERMS: Readonly<
   ],
   stage: ['iv-shift', 'skew', 'beta', 'sticky', 'margin-line'],
   ivHistory: ['iv30', 'iv', 'hv', 'beta'],
+  compare: ['iv30', 'hv', 'iv'],
   futHistory: ['forward', 'basis', 'hv'],
 };
 

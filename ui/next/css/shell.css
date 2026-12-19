@@ -238,6 +238,7 @@ section.panel .board-wrap:focus-visible {
   .layout[data-market="smile"] section.smile,
   .layout[data-market="iv"] section.smile,
   .layout[data-market="fut"] section.smile,
+  .layout[data-market="cmp"] section.smile,
   .layout[data-market="opt"] section.smile {
     display: flex;
   }

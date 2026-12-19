@@ -64,6 +64,10 @@ const TABLE: Record<string, readonly [string, string]> = {
   '--ema-s': ['#b48a2c', '#b07d00'],
   '--ema-m': ['#9c6de4', '#8c52d6'],
   '--ema-l': ['#2196ad', '#0d8ca3'],
+  // #439 比較のパネルの線
+  '--cmp-iv': ['var(--accent)', 'var(--accent)'],
+  '--cmp-hv': ['#b48a2c', '#b07d00'],
+  '--cmp-fut': ['#d55181', '#d8578a'],
 };
 const PRESENT_ONLY = ['--gain-fill', '--loss-fill'];
 

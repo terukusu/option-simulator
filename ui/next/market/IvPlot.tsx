@@ -1,16 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
+import { useId, useMemo } from 'preact/hooks';
 import type { IvBar } from '../../../data';
 import type { Domain } from '../../chart/scale';
 import { pure } from '../../components/pure';
-import { useChartGestures } from '../../components/useChartGestures';
+import { usePlotCursor } from '../../components/usePlotCursor';
+import { ticksClearX, ticksClearY } from '../../view/crosshair';
 import {
-  CROSS_TOUCH_GRAB_PX,
-  crossTapAction,
-  ticksClearX,
-  ticksClearY,
-} from '../../view/crosshair';
-import {
-  IV_MIN_BARS,
   IV_MODES,
   IV_PLOT_LABEL,
   type IvBand,
@@ -22,8 +16,6 @@ import {
   ivChartModel,
   ivCrosshair,
   ivFullDomain,
-  ivIndexAt,
-  ivKeyStep,
 } from '../../view/ivHistory';
 import type { IconName } from '../parts/Icon';
 import { useSize } from '../useSize';
@@ -99,7 +91,7 @@ const tickLabel = (t: { label: string }) => t.label;
 
 /**
  * IV 推移の描画域（#79。自前の SVG。docs/ui-redesign.md §4.7）。座標は ui/view/ivHistory.ts の ivChartModel、
- * 拡大・パン・ピンチ・ホイール・キーは useChartGestures（スマイル・損益グラフと共用）。PC のホバー・タッチのタップ（#217。交点をつかんで動かす）で
+ * 拡大・パン・ピンチ・ホイール・キーは useChartGestures（スマイル・損益グラフと共用。配線は usePlotCursor = 比較と共用）。PC のホバー・タッチのタップ（#217。交点をつかんで動かす）で
  * カーソルの足を選ぶ（読み取りの 1 行と十字線・軸の札 = ivCrosshair。#130）。高さは残りの高さ（useSize）。色は CSS のクラスだけ（style 属性なし）。
  */
 function IvPlotView(p: IvPlotProps) {
@@ -166,56 +158,18 @@ function IvPlotView(p: IvPlotProps) {
   // 描画域の外（目盛りの余白）に線・足をはみ出させない
   const clipId = `iv-clip-${useId().replace(/[^\w-]/g, '')}`;
   const full = ivFullDomain(n, p.leftSlack);
-  const indexAt = (x: number) => ivIndexAt(x, viewport, range, n);
-  // 指 / マウスの縦の位置（要素の座標）と種類（タップは位置を返すが、マウスのクリックは十字線を置かない）
-  const pointerY = useRef<number | null>(null);
-  const touch = useRef(false);
-  const trackY = (e: PointerEvent) => {
-    pointerY.current = e.clientY - (e.currentTarget as HTMLElement).getBoundingClientRect().top;
-    touch.current = e.pointerType !== 'mouse';
-  };
-  // タッチのタップで置いた十字線（#217 の共通の規則）: 交点の ±14px をつかんで動かす。カーソルが外れたら終わる
-  const [pinned, setPinned] = useState(false);
-  useEffect(() => {
-    if (cursor === null) setPinned(false);
-  }, [cursor]);
-  const grab = pinned && cross && p.crossH !== false;
-
-  useChartGestures(ref, {
+  // 拡大・パン・タップ・つかむ・キー（, .）とホバーの十字線（#217・#227。比較の CmpPlot と共用）
+  const pointer = usePlotCursor(ref, {
+    n,
     viewport,
     full,
-    minWidth: Math.min(IV_MIN_BARS, full[1] - full[0]),
     range,
-    disabled: n === 0,
-    onViewport: (v) => {
-      // ダブルタップ・R の初期表示では十字線も消す（ダブルタップの 1 回目で置いた十字線を残さない。#217）
-      if (v === null && pinned) onCursor(null);
-      p.onViewport(v);
-    },
-    // タッチのタップ（#217 の共通の規則）: 出ていなければ置く、出ていれば消す。マウスのクリックは今のまま外す（動かせばまた出る）。
-    // 「出ている」は描いている十字線（足が表示範囲の外 = 描いていないなら置く。#227）
-    onTap: (x, y) => {
-      if (!touch.current || crossTapAction(cross !== null) === 'hide') {
-        onCursor(null);
-        return;
-      }
-      if (x < range[0] || x > range[1]) return;
-      setPinned(true);
-      onCursor(indexAt(x), y);
-    },
-    ...(grab
-      ? {
-          cross: { pointPx: { x: cross.x, y: cross.y }, grabPx: CROSS_TOUCH_GRAB_PX },
-          onCross: (x: number, y: number) =>
-            onCursor(indexAt(Math.min(Math.max(x, range[0]), range[1])), y),
-        }
-      : {}),
-    onScrubKey: (key) => {
-      if (key !== ',' && key !== '.') return false;
-      // 始点は表示範囲の中の足（段と同じ = ivKeyStep。#227）。横線の高さは保つ（キーだけで置いたときは最初の足の終値の高さから）
-      onCursor(ivKeyStep(cursor, n, viewport, key === ',' ? -1 : 1), cursorY ?? cross?.y);
-      return true;
-    },
+    cursor,
+    cursorY,
+    cross,
+    crossH: p.crossH !== false,
+    onViewport: p.onViewport,
+    onCursor,
   });
 
   // ローソクは up / down の実体・ひげをそれぞれ 1 本の path にまとめる（見えている足の数だけ要素を作らない）。
@@ -251,18 +205,9 @@ function IvPlotView(p: IvPlotProps) {
       tabIndex={n === 0 ? -1 : 0}
       role="application"
       aria-label={p.plotLabel ?? IV_PLOT_LABEL}
-      onPointerDown={trackY}
-      onPointerMove={(e) => {
-        trackY(e);
-        if (e.pointerType !== 'mouse' || e.buttons !== 0 || n === 0) return;
-        setPinned(false); // タッチで置いたあとマウスに持ち替えたら、ホバーの十字線（つかまない）に戻す
-        const r = e.currentTarget.getBoundingClientRect();
-        const x = e.clientX - r.left;
-        onCursor(x >= range[0] && x <= range[1] ? indexAt(x) : null, pointerY.current);
-      }}
-      onPointerLeave={(e) => {
-        if (e.pointerType === 'mouse') onCursor(null);
-      }}
+      onPointerDown={pointer.onPointerDown}
+      onPointerMove={pointer.onPointerMove}
+      onPointerLeave={pointer.onPointerLeave}
     >
       {n > 0 && (
         <svg

@@ -12,7 +12,8 @@
 // JSCC の VaR パラメータ（#382）の合成の応答も `/fixtures/jscc_scenarios?date=&i=` で配る（`/api/jscc_scenarios` と同じ形・
 // 同じ検査。架空の値 = 合成の先物と Black-76 と種つき乱数のシナリオ）。合成の板 latest の基準日（SYNTH_JSCC_DATE）だけ
 // ok、ほかの日は not_ready（両方の表示を dev で見る）。生成はこのファイルの中に閉じる（tests/ を import しない）。
-// 日次の値（#152）の合成の応答も `/fixtures/atm_daily` で配る（`/api/atm_daily` と同じ形。架空の値。種つき）。
+// 日次の値（#152）の合成の応答も `/fixtures/atm_daily` で配る（`/api/atm_daily` と同じ形。架空の値。種つき。#439 で先物の水準を
+// 合成の板の先物にそろえた = 比較の確定前の HV が跳ばない）。
 // AI の中継（#135）の偽の応答も `/fixtures/ai/status`・`/fixtures/ai/messages`（偽の SSE。Anthropic を呼ばない）で配る。
 // 環境変数 DEV_NO_BOARD=1 のときは板（`/fixtures/<name>.json`）を 404 にする（#411。板が無いときに手入力で始める画面を
 // dev で見る。最後に取れた板のフォールバックを使わないよう、プライベートウインドウか保存を消して開く）。
@@ -590,6 +591,13 @@ export function synthAtmDaily(now = SYNTH_IV_NOW) {
       v1: Math.round((iv + 0.3 * (iv - 19)) * 1e4) / 1e4,
       v2: Math.round((iv - 0.1 * (iv - 19) - 0.3) * 1e4) / 1e4,
     });
+  }
+  // 水準を今の板の先物にそろえる（#439: 比較の確定前の HV = 今の板の F ÷ 最後の日の f1 が跳ばないように。定数倍なので
+  // 対数変化・HV・β・分位は変わらない）
+  const k = futNowPrice() / s;
+  for (const r of days) {
+    r.f1 = Math.round(r.f1 * k * 100) / 100;
+    r.f2 = Math.round(r.f2 * k * 100) / 100;
   }
   const body = { schema_version: 1, start: '2010-01-01', end: dayIso(endDay), days };
   dailyCache = { now, body };

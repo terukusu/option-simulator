@@ -40,6 +40,9 @@
  * 保存一覧・書き出し・URL・サーバーには載せない）。古い画面はこのキーを読まずに書き直すので消える。
  * #276 で「舞台の操作の案内を出した」（stage_hint_seen。boolean。既定 false。true のときだけ書く）を足した。版は 1 のまま
  * （ai_disclaimer_seen と同じ規則。古い画面が書き直して消えても案内がもう 1 回出るだけ）。
+ * #439 で比較のパネルの重ねる系列（compare。[{ "kind": "iv" }, { "kind": "hv", "n": 20 }] の形の配列）を足した。版は 1 のまま。
+ * 既定（IV と HV(20)）と違うときだけ書く。読めない・要素が不正・規則に合わない組 → 持たない = 既定（ui/view/compare.ts の
+ * cmpReadPicks）。古い画面はこのキーを読まずに書き直すので消える（既定に戻るだけ）。
  */
 
 import {
@@ -51,6 +54,7 @@ import {
   type TechParamKey,
   type TechParams,
 } from '../model';
+import { CMP_DEFAULT_PICKS, type CmpPick, cmpReadPicks, sameCmpPicks } from './view/compare';
 import { IND_KINDS, type IndKind, type IndPaneHeights, isIndPaneH } from './view/indicators';
 import {
   DEFAULT_TECH_LINE_WIDTHS,
@@ -160,6 +164,8 @@ export interface Prefs {
   aiProfile?: string;
   /** 舞台の操作の案内（描画域の中の 1 行）を出して、操作で消した（端末で 1 回だけ出す。#276。無い = false） */
   stageHintSeen?: boolean;
+  /** 比較のパネルの重ねる系列（#439。選んだ順。無い = 既定の IV と HV(20)） */
+  compare?: CmpPick[];
 }
 
 /** 線の太さの JSON のキー（#214。px） */
@@ -211,6 +217,8 @@ const AI_DISCLAIMER_JSON_KEY = 'ai_disclaimer_seen';
 const STAGE_HINT_JSON_KEY = 'stage_hint_seen';
 /** AI に渡す自分の前提の JSON のキー（#156） */
 const AI_PROFILE_JSON_KEY = 'ai_profile';
+/** 比較のパネルの重ねる系列の JSON のキー（#439） */
+const COMPARE_JSON_KEY = 'compare';
 
 export const DEFAULT_PREFS: Prefs = { theme: 'auto', margin: { ...DEFAULT_MARGIN_PREFS } };
 
@@ -315,6 +323,9 @@ export function readPrefs(text: string | null): PrefsRead {
   if (lw) prefs.techLineWidths = lw;
   const profile = o[AI_PROFILE_JSON_KEY];
   if (isAiProfile(profile)) prefs.aiProfile = profile;
+  // 比較の系列（#439）: 不正・既定と同じ → 持たない = 既定
+  const cmp = cmpReadPicks(o[COMPARE_JSON_KEY]);
+  if (cmp && !sameCmpPicks(cmp, CMP_DEFAULT_PICKS)) prefs.compare = cmp;
   return { prefs, writable: true };
 }
 
@@ -336,6 +347,9 @@ export function serializePrefs(p: Prefs): string {
   if (p.aiDisclaimerSeen === true) out[AI_DISCLAIMER_JSON_KEY] = true;
   if (p.stageHintSeen === true) out[STAGE_HINT_JSON_KEY] = true;
   if (isAiProfile(p.aiProfile)) out[AI_PROFILE_JSON_KEY] = p.aiProfile;
+  // 比較の系列（#439）は妥当で既定と違うときだけ（読み直した形 = 余分なキーを書かない）
+  const cmp = cmpReadPicks(p.compare);
+  if (cmp && !sameCmpPicks(cmp, CMP_DEFAULT_PICKS)) out[COMPARE_JSON_KEY] = cmp;
   // テクニカルの期間は既定と違う項目だけ（組が不正なら書かない = 既定）
   const t = p.technicals;
   if (isTechParams(t)) {

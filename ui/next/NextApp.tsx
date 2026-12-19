@@ -13,6 +13,7 @@ import {
   useAppController,
 } from '../components/useAppController';
 import { useAtmMoves } from '../components/useAtmMoves';
+import { useCompareHistory } from '../components/useCompareHistory';
 import { useHoldMap } from '../components/useHoldMap';
 import { useFutureBars, useIvHistory } from '../components/useIvHistory';
 import { useMediaQuery } from '../components/useMediaQuery';
@@ -39,10 +40,12 @@ import {
 import { BOARD_PICK_LAYER, OPT_CHART_LAYER } from '../view/backStack';
 import { marketAddPlan, marketAddToast } from '../view/boardPanel';
 import { closedTabText, restoreTabError, type ShareResult, shareResultView } from '../view/boxTabs';
+import { CMP_DEFAULT_PICKS, cmpHvN, cmpNeeds } from '../view/compare';
 import { fmtNum } from '../view/format';
 import { futNowValue } from '../view/futHistory';
 import { keptBoardNote } from '../view/header';
 import { otherHeldCount } from '../view/holdings';
+import { hvDaily, hvProvisionalInput } from '../view/hvSeries';
 import { type IndKind, toggleInd } from '../view/indicators';
 import { ivNowValue, ivSourceNote } from '../view/ivHistory';
 import { editableTarget, palettePanelActions, pickEscape } from '../view/keys';
@@ -68,6 +71,7 @@ import {
   aiVisible,
   type ChartMode,
   chartMode,
+  cmpVisible,
   futVisible,
   holdMapActive,
   initialShell,
@@ -87,6 +91,7 @@ import { BookDialog } from './BookDialog';
 import { initBackHistory, topLayerId, useBackLayer } from './backStack';
 import { HoldingsDialog } from './HoldingsDialog';
 import type { MarketAdd, OpenOptChart } from './market/BoardMonth';
+import { CmpHistory } from './market/CmpHistory';
 import { FutHistory } from './market/FutHistory';
 import { IvHistory } from './market/IvHistory';
 import { OptHistory } from './market/OptHistory';
@@ -186,6 +191,11 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
       ? '/fixtures/future_bars'
       : '/api/future_bars';
   const fut = useFutureBars(futVisible(shell, tier), futEndpoint);
+  // 比較（#439）: IV 推移・先物推移と別の状態で、選んだ系列が要る口だけを見えている間に読む（足・表示範囲を共有しない）
+  const cmpShown = cmpVisible(shell, tier);
+  const cmpPicks = userPrefs.prefs.compare ?? CMP_DEFAULT_PICKS;
+  const cmpNeed = useMemo(() => cmpNeeds(cmpPicks), [cmpPicks]);
+  const cmp = useCompareHistory({ active: cmpShown, needs: cmpNeed, ivEndpoint, futEndpoint });
   // 銘柄の推移（#319）: 開いた銘柄 × 足ごとに見えたら 1 回だけ読む（dev の合成の板・ファイルは dev だけ /fixtures/option_bars）
   const optEndpoint =
     import.meta.env.DEV && state.sourceLabel !== API_LABEL
@@ -247,10 +257,30 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
     import.meta.env.DEV && state.sourceLabel !== API_LABEL
       ? '/fixtures/atm_daily'
       : '/api/atm_daily';
+  // 比較の HV（#439）も同じ日次を共有する（比較が見えていて HV を選んでいる間に 1 回）
   const atmMoves = useAtmMoves(
-    metricsShown && holdMapInput !== null,
+    (metricsShown && holdMapInput !== null) || (cmpShown && cmpNeed.daily),
     dailyEndpoint,
     nonTradingDays,
+  );
+  // 比較の HV の日次（#439。比較が見えている間だけ計算する）: AI の iv_stats と同じ休業日の集合（calendar.holidays）。確定前の日の仮の値は今の板の合成先物
+  // （板が無い・清算値の板は出さない。snapshotAt はミリ秒 → 秒）
+  const cmpHvWindow = cmpHvN(cmpPicks);
+  const cmpChain = state.chain;
+  const cmpProv = useMemo(
+    () =>
+      cmpChain && cmpChain.reason !== 'settlement'
+        ? hvProvisionalInput(Math.floor(cmpChain.snapshotAt / 1000), cmpChain.months)
+        : null,
+    [cmpChain],
+  );
+  const cmpDaily = atmMoves.daily;
+  const cmpHv = useMemo(
+    () =>
+      cmpShown && cmpDaily && cmpHvWindow !== null
+        ? hvDaily(cmpDaily.days, sqHolidays, cmpHvWindow, cmpProv)
+        : null,
+    [cmpShown, cmpDaily, cmpHvWindow, sqHolidays, cmpProv],
   );
   const holdCtl = useHoldMap(holdMapInput, atmMoves.moves, holdMapActive(shell, tier));
   const onHoldToggle = useCallback(() => send({ type: 'holdMap', open: !holdOpen }), [holdOpen]);
@@ -1254,6 +1284,17 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
               nonTradingDays={nonTradingDays}
               seg={seg}
               onClose={optClose}
+            />
+          ) : smileView(shell, tier) === 'cmp' ? (
+            <CmpHistory
+              ctl={cmp}
+              picks={cmpPicks}
+              onPicks={userPrefs.setCompare}
+              hv={cmpHv}
+              hvStatus={atmMoves.status}
+              onHvRetry={atmMoves.retry}
+              nonTradingDays={nonTradingDays}
+              seg={seg}
             />
           ) : smileView(shell, tier) === 'fut' ? (
             <FutHistory

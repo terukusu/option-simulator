@@ -285,6 +285,8 @@
 //                                          ATM の表示・約定・日経平均が null）で開く。newContext で作る画面の /fixtures/latest.json を
 //                                          差し替える（322 行の板の差し替えは後から登録するのでそちらが優先）。IV 推移の「今」の印は
 //                                          0 個を期待する（データ元の IV・ATM の表示が無いと iv30 を出さない）
+//   --compare                              #439: 比較のパネル（IV・先物・HV を重ねる）の検査だけ。--flows と一緒なら手順だけ。
+//                                          中身は scripts/uiCheckCompare.mjs の冒頭（既定の実行・--flows にも入る）
 //
 // 動き（#91 段 C）: 既定の実行・--parts は reducedMotion: 'reduce'（終わった後の配置を測る）、--flows は no-preference。
 // 縦・横 = ページのスクロール量（scrollHeight − innerHeight・scrollWidth − innerWidth）。body が切っている（overflow: hidden）
@@ -301,6 +303,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareChecks } from './uiCheckCompare.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -357,6 +360,7 @@ const known = new Set([
   '--loss-rail',
   '--no-board',
   '--settlement',
+  '--compare',
 ]);
 for (const a of args) {
   if (a.startsWith('--') && !known.has(a)) {
@@ -395,6 +399,7 @@ const smileActOnly = flag('--smile-act');
 const lossRailOnly = flag('--loss-rail');
 const noBoardOnly = flag('--no-board');
 const settlementOnly = flag('--settlement');
+const compareOnly = flag('--compare');
 if (zoomOnly && (flows || landOnly || parts)) {
   // 拡大の状態はほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#328）
   console.error('--zoom は --flows・--land・--parts と一緒に使えない');
@@ -1655,6 +1660,8 @@ async function measureAll() {
     console.log(
       `先物推移の段の操作の検査（#207）: ${paneStats.pass} / ${paneStats.total} 状態で pass`,
     );
+    // 比較（#439 AC5）
+    await cmpSweep();
     // 銘柄の推移（#319 AC 5）
     await optSweep();
     // 損益グラフの十字線（#201 AC-5）
@@ -4312,6 +4319,27 @@ async function futSweep() {
   }
 }
 
+// ---- 比較のパネル（#439 AC5・AC6）。検査の本体は scripts/uiCheckCompare.mjs（このファイルが Biome の 1 MiB の上限に
+// 近いので分けた）。ここは共通の手続きを渡すだけ
+const { cmpSweep, cmpFlows } = compareChecks({
+  newContext,
+  pageUrl,
+  waitReady,
+  setShell,
+  closeAiPc,
+  report,
+  check,
+  routeNoBoard,
+  prefsText,
+  twoLegs,
+  PHONE_MAX,
+  WORKSPACE_KEY,
+  PREFS_KEY,
+  fail: () => {
+    failed = true;
+  },
+});
+
 // ---- #325 ポジションから「板から追加」（--pick と --flows。既定の実行は pickBandAll）
 // スマホ・タブレット = 板のパネルと帯、bid / ask で 1 本入ったらポジションへ戻る。やめるのは戻る / Esc。PC は市場の列を板に
 
@@ -6723,7 +6751,11 @@ async function manualFlows(vp) {
     const want = [
       ['マニュアル 8.5「追証マップ」', 'マニュアル 8.5 追証マップ', false],
       ['8.9「テール表」', 'マニュアル 8.3 テール表', false],
-      ['マニュアルの 10 章', 'マニュアル 10 市場: スマイル・IV 推移・先物推移・銘柄の推移', false],
+      [
+        'マニュアルの 10 章',
+        'マニュアル 10 市場: スマイル・IV 推移・先物推移・銘柄の推移・比較',
+        false,
+      ],
       ['マニュアル 99.1「架空の節」', 'マニュアル 99.1', true],
     ];
     const got = [];
@@ -8048,6 +8080,8 @@ async function runFlows() {
   await pickPcFlow();
   // #20 形から組む（--shapes だけでも流せる）
   for (const vp of [phone, pc]) await shapesFlows(vp);
+  // #439 比較（--compare --flows だけでも流せる）
+  for (const vp of [{ width: 360, height: 780 }, pc]) await cmpFlows(vp);
   // #411 板が無いときも手入力で始める（--no-board だけでも流せる）
   await noBoardAll();
   // #415 今の板が取れないときの清算値の板（--settlement だけでも流せる）
@@ -22594,6 +22628,14 @@ try {
     await noBoardAll();
   } else if (settlementOnly && !parts) {
     await settlementAll();
+  } else if (compareOnly && !parts) {
+    if (flows)
+      for (const vp of [
+        { width: 360, height: 780 },
+        { width: 1440, height: 900 },
+      ])
+        await cmpFlows(vp);
+    else await cmpSweep();
   } else if (flows) await runFlows();
   else await measureAll();
 } finally {

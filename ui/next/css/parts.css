@@ -147,6 +147,12 @@
   opacity: 0.4;
 }
 
+/* 押しても変わらないトグル（#439。フォーカスは残す） */
+.chip[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .chiprow {
   display: flex;
   gap: 6px;
