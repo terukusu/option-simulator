@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { hintAbove, hintAlign, hintNext, popAlign, revealDelta } from '../../ui/view/hint';
+import {
+  hintAbove,
+  hintAlign,
+  hintNext,
+  hintTall,
+  popAlign,
+  revealDelta,
+} from '../../ui/view/hint';
 
 /** #63: 説明の吹き出し（ⓘ）の開閉と寄せ。 */
 describe('hintNext（開閉）', () => {
@@ -159,5 +166,18 @@ describe('hintAbove（上に開くか）', () => {
   it('不正な値は下のまま', () => {
     expect(hintAbove(Number.NaN, 718, 4, 413, 0, 900)).toBe(false);
     expect(hintAbove(705, 723, 4, 0, 0, 900)).toBe(false);
+  });
+});
+
+describe('hintTall（#441 上下どちらにも入らないか）', () => {
+  it('下にも上にも入らないときだけ true', () => {
+    // 窓 780px・ボタン 540〜566・高さ 629px: 下 566 + 4 + 629 > 780、上 540 − 4 − 629 < 0
+    expect(hintTall(540, 566, 4, 629, 0, 780)).toBe(true);
+    // 上に入る / 下に入る
+    expect(hintTall(540, 566, 4, 500, 0, 780)).toBe(false);
+    expect(hintTall(100, 126, 4, 600, 0, 780)).toBe(false);
+    // 測れない値・高さ 0 は false
+    expect(hintTall(Number.NaN, 566, 4, 629, 0, 780)).toBe(false);
+    expect(hintTall(540, 566, 4, 0, 0, 780)).toBe(false);
   });
 });

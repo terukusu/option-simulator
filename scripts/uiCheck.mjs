@@ -4332,6 +4332,7 @@ const { cmpSweep, cmpFlows } = compareChecks({
   routeNoBoard,
   prefsText,
   twoLegs,
+  openOptFromBoard,
   PHONE_MAX,
   WORKSPACE_KEY,
   PREFS_KEY,

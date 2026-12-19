@@ -10,21 +10,46 @@
  *   表示範囲は追加読み込みの判定にだけ使い、描画には使わない
  * - 読み込みで和集合が変わったら cmpFollowViewport で見ている時刻を保つ（右端に付いていれば右端に付いていく）
  * - 足の切替は見ていた時間の範囲（ivKeepOf）を控えて、両方の口に adopt で送る（読むのは見えている口だけ）
+ * - #441 銘柄: 銘柄の口は useCmpOptBars（銘柄の推移と別の状態・最近 8 キー・口の集合が変わったら 400 ms 待つ・⟳ で読み直す）。
+ *   足の並び（cmpOptBarsOf）を横軸に入れる（cmpAxis の第 3 引数）。銘柄は左右の追加読み込みが無いので左の余白の判定と口の
+ *   表示範囲には入れない
  */
 
 import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
-import type { FutBar, IvBar } from '../../data';
+import type { FutBar, IvBar, OptBar } from '../../data';
 import type { Domain } from '../chart/scale';
 import {
   CMP_DEFAULT_TF,
   type CmpAxis,
+  type CmpAxisOpt,
+  type CmpOptPort,
+  type CmpPick,
   cmpAxis,
   cmpFollowViewport,
+  cmpNeeds,
+  cmpOptPorts,
+  cmpOptTf,
   cmpSeriesViewport,
   cmpViewport,
 } from '../view/compare';
+import { cmpOptBarsOf } from '../view/compareOpt';
 import { IV_LEFT_SLACK, type IvKeep, type IvTf, ivKeepOf } from '../view/ivHistory';
+import { type OptTf, optSource } from '../view/optHistory';
+import { type CmpOptEntry, useCmpOptBars } from './useCmpOptBars';
 import { type IvHistoryCtl, useFutureBars, useIvHistory } from './useIvHistory';
+
+/** 銘柄の口の状態（#441） */
+export interface CompareOptCtl {
+  /** 銘柄の足（1h・1d・1w。足が対象外なら null） */
+  tf: OptTf | null;
+  /** 今の足の口（cmpOptPorts。足が対象外なら空） */
+  ports: readonly CmpOptPort[];
+  /** 口ごとの読み込み */
+  entries: ReadonlyMap<string, CmpOptEntry>;
+  /** 口ごとの足の並び（cmpOptBarsOf。横軸と線で同じ配列。読めていない口は無い） */
+  bars: ReadonlyMap<string, readonly OptBar[]>;
+  retry: (port: string) => void;
+}
 
 export interface CompareCtl {
   tf: IvTf;
@@ -34,9 +59,12 @@ export interface CompareCtl {
   leftSlack: number;
   iv: IvHistoryCtl<IvBar>;
   fut: IvHistoryCtl<FutBar>;
+  /** 選んだ系列が要る口（cmpNeeds） */
+  needs: { iv: boolean; fut: boolean; daily: boolean };
+  opt: CompareOptCtl;
   setTf: (tf: IvTf) => void;
   setViewport: (v: Domain | null) => void;
-  /** ⟳（選んだ足の口の右端を読み直す） */
+  /** ⟳（選んだ足の口の右端と銘柄の口を読み直す） */
   refresh: () => void;
 }
 
@@ -46,19 +74,65 @@ interface View {
   keep: IvKeep | null;
 }
 
+const NO_OPT_BARS: ReadonlyMap<string, readonly OptBar[]> = new Map();
+
 export function useCompareHistory(p: {
   active: boolean;
-  needs: { iv: boolean; fut: boolean };
+  /** 選んだ系列（端末の設定の compare） */
+  picks: readonly CmpPick[];
   ivEndpoint: string;
   futEndpoint: string;
+  /** 銘柄の足の口（本番は /api/option_bars。dev の合成の板は /fixtures/option_bars） */
+  optEndpoint: string;
+  /** 銘柄の確定前の判定の時刻（UNIX 秒。本番は今の時刻） */
+  clock: () => number;
 }): CompareCtl {
-  const { active, needs } = p;
+  const { active, picks } = p;
+  const needs = useMemo(() => cmpNeeds(picks), [picks]);
   const iv = useIvHistory(active && needs.iv, p.ivEndpoint, CMP_DEFAULT_TF);
   const fut = useFutureBars(active && needs.fut, p.futEndpoint, CMP_DEFAULT_TF);
   const [tf, setTfState] = useState<IvTf>(CMP_DEFAULT_TF);
+  const optTf = cmpOptTf(tf);
+  const ports = useMemo(() => cmpOptPorts(picks, tf), [picks, tf]);
+  const optLoad = useCmpOptBars({
+    active,
+    ports,
+    src: optTf ? optSource(optTf) : null,
+    endpoint: p.optEndpoint,
+    clock: p.clock,
+  });
+  const { entries } = optLoad;
+  // 口ごとの足の並び（応答のオブジェクトと足で控える = 読み中に entry が変わっても同じ配列を使う = 横軸を作り直さない）
+  const barsCache = useRef(new WeakMap<object, { tf: OptTf; bars: readonly OptBar[] }>());
+  const optBars = useMemo(() => {
+    if (optTf === null || ports.length === 0) return NO_OPT_BARS;
+    const out = new Map<string, readonly OptBar[]>();
+    for (const x of ports) {
+      const data = entries.get(x.port)?.data;
+      if (!data) continue;
+      let c = barsCache.current.get(data);
+      if (!c || c.tf !== optTf) {
+        c = { tf: optTf, bars: cmpOptBarsOf(data, optTf) };
+        barsCache.current.set(data, c);
+      }
+      out.set(x.port, c.bars);
+    }
+    return out;
+  }, [entries, ports, optTf]);
+  // 横軸に入れる銘柄の口（並びと足の配列が同じなら前の配列を使う = 横軸の memo を保つ）
+  const optAxisRef = useRef<readonly CmpAxisOpt[]>([]);
+  const optAxisNext: CmpAxisOpt[] = [];
+  for (const [port, bars] of optBars) optAxisNext.push({ port, bars });
+  const prevAxisOpt = optAxisRef.current;
+  if (
+    prevAxisOpt.length !== optAxisNext.length ||
+    prevAxisOpt.some((x, i) => x.port !== optAxisNext[i]?.port || x.bars !== optAxisNext[i]?.bars)
+  )
+    optAxisRef.current = optAxisNext;
+  const optAxis = optAxisRef.current;
   const ivBars = needs.iv && iv.load.tf === tf ? iv.bars : null;
   const futBars = needs.fut && fut.load.tf === tf ? fut.bars : null;
-  const axis = useMemo(() => cmpAxis(ivBars, futBars), [ivBars, futBars]);
+  const axis = useMemo(() => cmpAxis(ivBars, futBars, optAxis, tf), [ivBars, futBars, optAxis, tf]);
   // 左の余白（左にまだ読める印）は、選んだ足の口がすべてまだ左を読めるときだけ（IV 推移と同じ意味 = 片方が最初の足に
   // 達していれば余白を出さない。レビュー N2）。余白が無くても、左端までパンすればまだ読める口は端の判定で左を読む
   const leftSlack =
@@ -88,8 +162,8 @@ export function useCompareHistory(p: {
     [axis, tf, view.viewport, view.keep, leftSlack],
   );
 
-  const latest = useRef({ axis, viewport, tf, needs, iv, fut, leftSlack });
-  latest.current = { axis, viewport, tf, needs, iv, fut, leftSlack };
+  const latest = useRef({ axis, viewport, tf, needs, iv, fut, leftSlack, optLoad });
+  latest.current = { axis, viewport, tf, needs, iv, fut, leftSlack, optLoad };
 
   const setViewport = useCallback((v: Domain | null) => {
     const l = latest.current;
@@ -116,7 +190,13 @@ export function useCompareHistory(p: {
     const l = latest.current;
     if (l.needs.iv) l.iv.refresh();
     if (l.needs.fut) l.fut.refresh();
+    l.optLoad.refresh();
   }, []);
 
-  return { tf, axis, viewport, leftSlack, iv, fut, setTf, setViewport, refresh };
+  const opt = useMemo<CompareOptCtl>(
+    () => ({ tf: optTf, ports, entries, bars: optBars, retry: optLoad.retry }),
+    [optTf, ports, entries, optBars, optLoad.retry],
+  );
+
+  return { tf, axis, viewport, leftSlack, iv, fut, needs, opt, setTf, setViewport, refresh };
 }

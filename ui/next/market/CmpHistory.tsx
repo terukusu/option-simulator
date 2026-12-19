@@ -8,24 +8,27 @@ import {
   CMP_HV_AXIS_NAME,
   CMP_KINDS,
   CMP_NOTE,
+  CMP_OPT_TF_NOTE,
   CMP_PENDING_TITLE,
   CMP_PRESETS,
   type CmpAxis,
-  type CmpKind,
+  type CmpOptIn,
   type CmpPick,
   type CmpSourceState,
   cmpAxes,
   cmpDefs,
   cmpHvN,
   cmpLines,
-  cmpNeeds,
+  cmpOptBaseName,
   cmpReadout,
   cmpReadoutDense,
   cmpSetHvN,
   cmpStatus,
   cmpToggle,
   cmpToggleEnabled,
+  cmpUnitTag,
 } from '../../view/compare';
+import { type CmpOptBoard, cmpOptInProgress } from '../../view/compareOpt';
 import { HINT_TERMS } from '../../view/glossary';
 import type { HvDay, HvWindow } from '../../view/hvSeries';
 import { IV_TFS, ivCursorShown } from '../../view/ivHistory';
@@ -45,6 +48,8 @@ export interface CmpHistoryProps {
   /** 選んだ系列（端末の設定の compare。無ければ既定） */
   picks: readonly CmpPick[];
   onPicks: (picks: readonly CmpPick[]) => void;
+  /** 板の要約（#441 [銘柄を足す]・銘柄のブロック。板が無ければ null。NextApp の memo） */
+  board: CmpOptBoard | null;
   /** HV の日次（選んだ N ごとの hvDaily の結果。読めていなければ null）と日次の読み込みの状態 */
   hv: ReadonlyMap<HvWindow, readonly HvDay[]> | null;
   hvStatus: 'idle' | 'loading' | 'ok' | 'failed';
@@ -66,13 +71,28 @@ function CmpHistoryView(p: CmpHistoryProps) {
   const { tf, axis, viewport } = ctl;
   const defs = useMemo(() => cmpDefs(picks), [picks]);
   const axes = useMemo(() => cmpAxes(defs), [defs]);
-  const needs = cmpNeeds(picks);
+  const { needs, opt } = ctl;
   const ivV = ivLoadView(ctl.iv.load);
   const futV = ivLoadView(ctl.fut.load);
   const ivProg = needs.iv && ivBarsInProgress(ivV.entry, tf, p.nonTradingDays);
   const futProg = needs.fut && ivBarsInProgress(futV.entry, tf, p.nonTradingDays);
   const ivIn = needs.iv && ctl.iv.load.tf === tf ? ctl.iv.bars : null;
   const futIn = needs.fut && ctl.fut.load.tf === tf ? ctl.fut.bars : null;
+  // 銘柄の口の足と右端の確定前（#441。読み込んだ時刻がその足の期間に入る = cmpOptInProgress）
+  const optIn = useMemo(() => {
+    const out = new Map<string, CmpOptIn>();
+    for (const x of opt.ports) {
+      const bars = opt.bars.get(x.port);
+      if (!bars) continue;
+      const last = bars[bars.length - 1];
+      const at = opt.entries.get(x.port)?.loadedAt ?? null;
+      out.set(x.port, {
+        bars,
+        inProgress: cmpOptInProgress(last ? last.t : null, tf, at, x.ltd, p.nonTradingDays),
+      });
+    }
+    return out;
+  }, [opt.ports, opt.bars, opt.entries, tf, p.nonTradingDays]);
   const lines = useMemo(
     () =>
       cmpLines({
@@ -82,9 +102,10 @@ function CmpHistoryView(p: CmpHistoryProps) {
         iv: ivIn ? { bars: ivIn, inProgress: ivProg } : null,
         fut: futIn ? { bars: futIn, inProgress: futProg } : null,
         hv: needs.daily ? p.hv : null,
+        opt: optIn,
         nonTradingDays: p.nonTradingDays,
       }),
-    [axis, tf, defs, ivIn, ivProg, futIn, futProg, needs.daily, p.hv, p.nonTradingDays],
+    [axis, tf, defs, ivIn, ivProg, futIn, futProg, needs.daily, p.hv, optIn, p.nonTradingDays],
   );
   // カーソルは横軸の index と十字線の横線の高さ（横軸が変わったら外す）
   const [cur, setCur] = useState<{ axis: CmpAxis; i: number; y: number | null } | null>(null);
@@ -96,14 +117,18 @@ function CmpHistoryView(p: CmpHistoryProps) {
     [axis],
   );
   const shown = ivCursorShown(cursor, axis.bars.length, viewport);
-  // まだ何も読めていない口の系列（読み取りの値の所を「読み込み中…」に。レビュー N8）
+  // まだ何も読めていない口の系列（読み取りの値の所を「読み込み中…」に。レビュー N8。銘柄は待っている口を含む系列のキー）
   const pending = useMemo(() => {
-    const out = new Set<CmpKind>();
+    const out = new Set<string>();
     if (ivV.loading && ivV.entry === null) out.add('iv');
     if (futV.loading && futV.entry === null) out.add('fut');
     if (p.hv === null && (p.hvStatus === 'loading' || p.hvStatus === 'idle')) out.add('hv');
+    for (const d of defs) {
+      const e = d.opt ? opt.entries.get(d.opt.port) : undefined;
+      if (e && e.status === 'loading' && e.data === null) out.add(d.key);
+    }
     return out;
-  }, [ivV.loading, ivV.entry, futV.loading, futV.entry, p.hv, p.hvStatus]);
+  }, [ivV.loading, ivV.entry, futV.loading, futV.entry, p.hv, p.hvStatus, defs, opt.entries]);
   const ro = cmpReadout(axis, tf, defs, lines, shown, pending);
   // < 520px で値か MA を持つ系列が 2 本以上 → 読み取りは色の見本と値だけ（名前は読み上げ・ホバーに全文。#440）
   const dense = cmpReadoutDense(defs);
@@ -136,14 +161,41 @@ function CmpHistoryView(p: CmpHistoryProps) {
       failedSide: null,
       retry: p.onHvRetry,
     });
-  const status = cmpStatus(sources, axis.bars.length);
+  // 銘柄の口（#441。横軸の足を作る口。名前は銘柄の基の名前 = 値段と IV で 1 つ）
+  for (const x of opt.ports) {
+    const e = opt.entries.get(x.port);
+    if (!e) continue;
+    sources.push({
+      name: cmpOptBaseName(x),
+      axis: true,
+      hasData: e.data !== null,
+      loading: e.status === 'loading',
+      failed: e.status === 'failed',
+      failedSide: null,
+      retry: () => opt.retry(x.port),
+    });
+  }
+  const hasOpt = picks.some((x) => x.kind === 'opt');
+  const status = cmpStatus(
+    sources,
+    axis.bars.length,
+    hasOpt && opt.tf === null ? CMP_OPT_TF_NOTE : null,
+  );
   const retryWhere = (f: (s: (typeof sources)[number]) => boolean) => () => {
     for (const s of sources) if (s.failed && f(s)) s.retry();
   };
-  const opened = (needs.iv && ctl.iv.load.opened) || (needs.fut && ctl.fut.load.opened);
-  const loadingAny = (needs.iv && ivV.loading) || (needs.fut && futV.loading);
+  const optEntries = [...opt.entries.values()];
+  const opened =
+    (needs.iv && ctl.iv.load.opened) ||
+    (needs.fut && ctl.fut.load.opened) ||
+    optEntries.some((e) => e.data !== null || e.status === 'failed');
+  const loadingAny =
+    (needs.iv && ivV.loading) ||
+    (needs.fut && futV.loading) ||
+    optEntries.some((e) => e.status === 'loading');
   const hvN = cmpHvN(picks);
-  const imgLabel = `${defs.map((d) => d.name).join('・')} の推移（縦軸 ${axes.right ? `左 ${axes.left} / 右 ${axes.right}` : axes.left}）`;
+  const tagOf = (u: string | null) => (u === null ? '' : cmpUnitTag(u));
+  const imgLabel = `${defs.map((d) => d.name).join('・')} の推移（縦軸 ${axes.right ? `左 ${tagOf(axes.left)} / 右 ${tagOf(axes.right)}` : tagOf(axes.left)}）`;
 
   return (
     <>
@@ -208,7 +260,7 @@ function CmpHistoryView(p: CmpHistoryProps) {
             </span>
           )}
           <span class="spacer" />
-          <CmpSettings picks={picks} defs={defs} onPicks={p.onPicks} />
+          <CmpSettings picks={picks} defs={defs} board={p.board} onPicks={p.onPicks} />
         </div>
         <div
           class={`iv-readout cmp-ro${ro.progress ? ' progress' : ''}${dense ? ' dense' : ''}`}
