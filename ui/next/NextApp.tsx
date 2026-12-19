@@ -41,6 +41,7 @@ import { BOARD_PICK_LAYER, OPT_CHART_LAYER } from '../view/backStack';
 import { marketAddPlan, marketAddToast } from '../view/boardPanel';
 import { closedTabText, restoreTabError, type ShareResult, shareResultView } from '../view/boxTabs';
 import { CMP_DEFAULT_PICKS, cmpHvWindows, cmpNeeds } from '../view/compare';
+import { cmpOptBoard } from '../view/compareOpt';
 import { fmtNum } from '../view/format';
 import { futNowValue } from '../view/futHistory';
 import { keptBoardNote } from '../view/header';
@@ -195,12 +196,27 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   const cmpShown = cmpVisible(shell, tier);
   const cmpPicks = userPrefs.prefs.compare ?? CMP_DEFAULT_PICKS;
   const cmpNeed = useMemo(() => cmpNeeds(cmpPicks), [cmpPicks]);
-  const cmp = useCompareHistory({ active: cmpShown, needs: cmpNeed, ivEndpoint, futEndpoint });
   // 銘柄の推移（#319）: 開いた銘柄 × 足ごとに見えたら 1 回だけ読む（dev の合成の板・ファイルは dev だけ /fixtures/option_bars）
   const optEndpoint =
     import.meta.env.DEV && state.sourceLabel !== API_LABEL
       ? '/fixtures/option_bars'
       : '/api/option_bars';
+  // 比較の銘柄（#441）の確定前の判定の時刻（UNIX 秒）: 本番は今の時刻。dev の合成の応答のときだけ板の時刻（合成の足は板の
+  // 「今」で止まるので、実の時刻では右端の確定前を見られない。条件は optEndpoint と同じ = 本番のビルドでは効かない）
+  const cmpClockRef = useRef<number | null>(null);
+  cmpClockRef.current =
+    import.meta.env.DEV && state.sourceLabel !== API_LABEL && state.chain
+      ? state.chain.snapshotAt / 1000
+      : null;
+  const cmpClock = useCallback(() => cmpClockRef.current ?? Date.now() / 1000, []);
+  const cmp = useCompareHistory({
+    active: cmpShown,
+    picks: cmpPicks,
+    ivEndpoint,
+    futEndpoint,
+    optEndpoint,
+    clock: cmpClock,
+  });
   const optCtl = useOptionBars(shell.opt ?? null, optVisible(shell, tier), optEndpoint);
   // 先物推移の指標の段（#200。既定はすべて隠す。保存しない = ローソク / 線と同じ）
   const [indKinds, setIndKinds] = useState<readonly IndKind[]>(NO_IND_KINDS);
@@ -895,6 +911,11 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
     [onMarketAdd],
   );
   const monthId = c.month?.id ?? chain?.months[0]?.id ?? '';
+  // 比較の [銘柄を足す]・銘柄のブロック（#441）の板の要約（吹き出しの props を保つ = 板・限月・ATM の基準が変わったときだけ）
+  const cmpBoard = useMemo(
+    () => cmpOptBoard(chain, monthId, c.atmBasis),
+    [chain, monthId, c.atmBasis],
+  );
   // 市場ピル・警告のタグ（#87）: シナリオの操作では入力が変わらない（TopBar は pure）
   const { header } = c;
   const { loading, sourceLabel } = state;
@@ -1291,6 +1312,7 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
               ctl={cmp}
               picks={cmpPicks}
               onPicks={userPrefs.setCompare}
+              board={cmpBoard}
               hv={cmpHv}
               hvStatus={atmMoves.status}
               onHvRetry={atmMoves.retry}

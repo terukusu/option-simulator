@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { boardOptionLeg, buildMarketContext, normalizeChain } from '../../data';
 import type { AiMessage } from '../../data/aiStream';
+import type { OptBar } from '../../data/optionBars';
 import {
   DEFAULT_MARGIN_PARAMS,
   DEFAULT_SETTINGS,
@@ -48,6 +49,7 @@ import { atmStrike, boardRows } from '../../ui/view/board';
 import { boardBadges, boardRowTexts } from '../../ui/view/boardPanel';
 import { bookListModel } from '../../ui/view/bookList';
 import {
+  type CmpPick,
   cmpAxes,
   cmpAxis,
   cmpChartModel,
@@ -2524,5 +2526,93 @@ describe('性能（#163 売りの効率の線）', () => {
       },
       { warmup: 5, runs: 30 },
     );
+  });
+});
+
+/**
+ * #441 AC8: 比較の銘柄の系列。1 時間足 1 万本の IV + 銘柄 2 つ（1 時間足 2,000 本の値段 SMA200・別の銘柄の IV）のパンの
+ * 1 フレーム（cmpChartModel は口の数に依らず線の配列だけを見る）と、N 個の口の横軸 + 線（MA を含む）の計算（架空の値）
+ */
+describe('性能（#441 比較の銘柄）', () => {
+  const t0 = jst('2026-01-05T09:00');
+  const ivBars = Array.from({ length: 10_000 }, (_, i) => {
+    const v = 18 + Math.sin(i / 50);
+    return { t: t0 + i * 3600, o: v, h: v + 0.2, l: v - 0.2, c: v };
+  });
+  const optBars = (from: number, n: number, base: number): OptBar[] =>
+    Array.from({ length: n }, (_, i) => {
+      const v = base + 50 * Math.sin(i / 30);
+      return {
+        t: t0 + (from + i) * 3600,
+        o: v,
+        h: v + 3,
+        l: v - 3,
+        c: v + 1,
+        bid: v - 2,
+        ask: v + 2,
+        bidIv: 20 + Math.sin(i / 40),
+        askIv: 21 + Math.sin(i / 40),
+        trade: null,
+        tradeIv: null,
+      };
+    });
+  const a = optBars(8_000, 2_000, 400);
+  const b = optBars(8_100, 1_900, 250);
+  const picks: CmpPick[] = [
+    { kind: 'iv' },
+    { kind: 'opt', ltd: '2026-12-10', k: 30_000, type: 'put', ma: 'sma', p: 200 },
+    { kind: 'opt', ltd: '2026-12-10', k: 28_000, type: 'call', v: 'iv' },
+  ];
+  const defs = cmpDefs(picks);
+  const pa = defs[1]?.opt?.port as string;
+  const pb = defs[2]?.opt?.port as string;
+  const axisOpt = [
+    { port: pa, bars: a },
+    { port: pb, bars: b },
+  ];
+  const linesIn = (axis: ReturnType<typeof cmpAxis>) => ({
+    axis,
+    tf: '1h' as const,
+    defs,
+    iv: { bars: ivBars, inProgress: true },
+    fut: null,
+    hv: null,
+    opt: new Map([
+      [pa, { bars: a, inProgress: false }],
+      [pb, { bars: b, inProgress: false }],
+    ]),
+    nonTradingDays: new Set<string>(),
+  });
+
+  it(`#441 比較: IV 1 万本 + 銘柄 2 つのパンの 1 フレーム（${BUDGET_MS} ms 以内）と横軸 + 線の計算（200 ms 以内）`, () => {
+    const axis = cmpAxis(ivBars, null, axisOpt, '1h');
+    expect(axis.bars).toHaveLength(10_000);
+    const lines = cmpLines(linesIn(axis));
+    const axes = cmpAxes(defs);
+    const full = ivFullDomain(axis.bars.length);
+    let tick = 0;
+    const frame = () => {
+      tick = (tick + 1) % 40;
+      const m = cmpChartModel({
+        axis,
+        tf: '1h',
+        lines,
+        axes,
+        viewport: [full[0] + tick, full[1] - 40 + tick],
+        width: 900,
+        height: 420,
+      });
+      return m.paths.reduce((s, x) => s + x.d.length, 0);
+    };
+    expect(frame()).toBeGreaterThan(1000);
+    expectWithinBudget('#441 比較のパン（IV + 銘柄 2 つ）', frame, { warmup: 10, runs: 30 });
+    const lr = measure(() => cmpLines(linesIn(cmpAxis(ivBars, null, axisOpt, '1h'))).length, {
+      warmup: 3,
+      runs: 10,
+    });
+    console.info(
+      `#441 比較の横軸と線（IV + 銘柄 2 つ）: 最小 ${lr.min.toFixed(2)} ms / 中央値 ${lr.median.toFixed(2)} ms（閾値 ${DEFAULT_BUDGET_MS} ms）`,
+    );
+    expect(lr.min).toBeLessThan(DEFAULT_BUDGET_MS);
   });
 });

@@ -5,6 +5,7 @@ import {
   hintAbove,
   hintAlign,
   hintNext,
+  hintTall,
   popAlign,
   revealDelta,
 } from '../../view/hint';
@@ -30,7 +31,8 @@ import { escapeClaimed, overlayOnTop, useOverlay } from './overlay';
  * - fit（#440）: 測らずに常に fit（窓の左右 8px の内側で中央の固定の位置）で開く。overflow: hidden の祖先（比較の系列の行・
  *   パネルの本文）に吹き出しが切られないように。上下・祖先のスクロールで閉じる・Esc などは fit の既存の規則のまま。
  *   横の位置は既定の fit（中央）のままで、ボタンに揃えたいときは呼び出し側の CSS が .fit の位置を上書きする（比較の
- *   [系列の設定] = compare.css の .popover.cmp-set.fit がボタンの右端に揃える）。開いた後に吹き出しの高さが変わったら
+ *   [系列の設定] = compare.css の .popover.cmp-set.fit がボタンの右端に揃える）。上下どちらの余りにも入らないときは
+ *   .tall（#441。hintTall。呼び出し側の CSS が窓の上端に寄せる = 高さは窓まで・中だけスクロール）。開いた後に吹き出しの高さが変わったら
  *   （中身が増えたとき）上下を決め直す（ResizeObserver）
  *
  * 窓の下端で切れるとき（スクロールする祖先が無く、下に開くと窓の下端を越え、上なら入る）はボタンの上に開く（.above。
@@ -58,6 +60,15 @@ export function Popover(p: {
   // fit（#440）は最初の描画から fit（揃えの前の一瞬でも祖先の中に絶対配置で出さない = 祖先をスクロールさせない）
   const [align, setAlign] = useState<'start' | 'end' | 'fit'>(p.fit ? 'fit' : 'start');
   const [above, setAbove] = useState(false);
+  // fit で上下どちらにも入らない（#441。.tall）。ResizeObserver の中で読むので ref も持つ。gapRef = ボタンとのすき間（.tall の
+  // 間は窓の上端に寄せるので測れない = 最後に測った値）
+  const [tall, setTallState] = useState(false);
+  const tallRef = useRef(false);
+  const gapRef = useRef(0);
+  const setTall = (v: boolean) => {
+    tallRef.current = v;
+    setTallState(v);
+  };
   const send = (ev: HintEvent) => setOpen(hintNext(open, ev));
 
   const within = p.within;
@@ -94,6 +105,7 @@ export function Popover(p: {
   useLayoutEffect(() => {
     if (!open) {
       setAbove(false);
+      setTall(false);
       return;
     }
     const wrap = wrapRef.current;
@@ -109,6 +121,12 @@ export function Popover(p: {
     const w = wrap.getBoundingClientRect();
     const r = pop.getBoundingClientRect();
     const gap = above ? w.top - r.bottom : r.top - w.bottom;
+    gapRef.current = gap;
+    if (fitAlways && hintTall(w.top, w.bottom, gap, r.height, 0, window.innerHeight)) {
+      setTall(true);
+      setAbove(false);
+      return;
+    }
     setAbove(hintAbove(w.top, w.bottom, gap, r.height, 0, window.innerHeight));
   }, [open, align]);
 
@@ -131,8 +149,15 @@ export function Popover(p: {
         last = Math.round(r.height);
         if (first) return;
         const w = wrap.getBoundingClientRect();
-        const gap = r.top >= w.bottom ? r.top - w.bottom : w.top - r.bottom;
-        setAbove(hintAbove(w.top, w.bottom, gap, r.height, 0, window.innerHeight));
+        const gap = tallRef.current
+          ? gapRef.current
+          : r.top >= w.bottom
+            ? r.top - w.bottom
+            : w.top - r.bottom;
+        gapRef.current = gap;
+        const t = hintTall(w.top, w.bottom, gap, r.height, 0, window.innerHeight);
+        setTall(t);
+        setAbove(!t && hintAbove(w.top, w.bottom, gap, r.height, 0, window.innerHeight));
       });
     });
     ro.observe(pop);
@@ -212,7 +237,7 @@ export function Popover(p: {
         {p.button}
       </button>
       <div
-        class={`popover${p.popClass ? ` ${p.popClass}` : ''}${align === 'end' ? ' end' : align === 'fit' ? ' fit' : ''}${above ? ' above' : ''}`}
+        class={`popover${p.popClass ? ` ${p.popClass}` : ''}${align === 'end' ? ' end' : align === 'fit' ? ' fit' : ''}${above ? ' above' : ''}${tall ? ' tall' : ''}`}
         id={`${id}-pop`}
         hidden={!open}
       >

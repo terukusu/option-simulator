@@ -177,7 +177,7 @@ function CmpPlotView(p: CmpPlotProps) {
           </button>
         </div>
       )}
-      {st.kind === 'empty' && <p class="iv-state iv-empty">データがありません</p>}
+      {st.kind === 'empty' && <p class="iv-state iv-empty">{st.note ?? 'データがありません'}</p>}
       {st.kind !== 'failed' && st.failedNames.length > 0 && (
         <div class="iv-badge iv-failed cmp-failed" role="alert">
           <span>{cmpFailedText(st.failedNames)}</span>
@@ -202,6 +202,12 @@ function CmpPlotView(p: CmpPlotProps) {
           {st.busy === 'left' ? '過去を読み込み中…' : '更新中…'}
         </span>
       )}
+      {/* 足の注記（#441。銘柄の対象外の足。右上は 失敗の札 > 読み中のバッジ > 注記） */}
+      {st.note &&
+        st.kind !== 'empty' &&
+        st.kind !== 'failed' &&
+        st.failedNames.length === 0 &&
+        st.busy !== 'right' && <span class="iv-badge cmp-note">{st.note}</span>}
     </div>
   );
 }

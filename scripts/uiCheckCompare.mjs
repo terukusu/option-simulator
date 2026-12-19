@@ -12,6 +12,13 @@
 //   各行と、設定の吹き出しを開いた状態（360×780 peek / full・390×844・768×1024・1440×900。箱が窓の中・中の Seg / ボタンが切れない・
 //   当たり 24px 以上・Esc で閉じる）。--compare --flows に [系列の設定] の手順（MA・[もう 1 本]・aria-disabled・Esc / 戻る・
 //   再読み込み・IV 推移 / 先物推移の線が変わらない）
+// #441（銘柄）: --compare に銘柄の最も混む組（〈限月〉 〈ATM〉P 安 SMA200・同じ IV EMA200・HV60 EMA200。1 時間足）と銘柄 1 本 + IV の
+//   組（日足）の各行、設定を開いた状態に銘柄のブロック（限月の Seg・行使価格の Stepper）。銘柄の限月・行使価格は合成の板
+//   （fixtures/synthetic/latest.json）の 1 限月目の ATM の行から実行時に取る。--compare --flows に [銘柄を足す]・[IV]・
+//   行使価格の 5 回の送りで要求 1 回・足の対象外の注記・503 と [再試行]・再読み込み・板に無い銘柄・銘柄の推移の足が変わらない・
+//   板なしで [銘柄を足す] が押せない
+
+import { readFileSync } from 'node:fs';
 
 /** @param {Record<string, any>} h uiCheck.mjs の共通の手続きと定数 */
 export function compareChecks(h) {
@@ -26,6 +33,7 @@ export function compareChecks(h) {
     routeNoBoard,
     prefsText,
     twoLegs,
+    openOptFromBoard,
     PHONE_MAX,
     WORKSPACE_KEY,
     PREFS_KEY,
@@ -53,6 +61,29 @@ export function compareChecks(h) {
   const CMP_HV1 = [{ kind: 'hv', n: 20 }, { kind: 'fut' }];
   /** #440 同じ種類 2 本の組（2 本目は細い線） */
   const CMP_PAIR = [{ kind: 'fut' }, { kind: 'fut', ma: 'ema', p: 20 }, { kind: 'iv' }];
+  /** #441 合成の板の 1 限月目の取引最終日と ATM の行使価格（is_atm の行、無ければ先物に最も近い行） */
+  const SYN = JSON.parse(
+    readFileSync(new URL('../fixtures/synthetic/latest.json', import.meta.url), 'utf8'),
+  );
+  const SYN_M = SYN.months[0];
+  const OPT_LTD = SYN_M.last_trading_day;
+  const OPT_K = (
+    SYN_M.rows.find((r) => r.call?.is_atm || r.put?.is_atm) ??
+    [...SYN_M.rows].sort(
+      (a, b) => Math.abs(a.k - SYN.future.price) - Math.abs(b.k - SYN.future.price),
+    )[0]
+  ).k;
+  const OPT_PUT = { kind: 'opt', ltd: OPT_LTD, k: OPT_K, type: 'put' };
+  /** #441 銘柄の最も混む組（名前が最も長い 3 本。MA の 200 本は 1 時間足で描ける） */
+  const CMP_OPT_DENSE = [
+    { ...OPT_PUT, f: 'l', ma: 'sma', p: 200 },
+    { ...OPT_PUT, v: 'iv', ma: 'ema', p: 200 },
+    { kind: 'hv', n: 60, ma: 'ema', p: 200 },
+  ];
+  /** #441 銘柄 1 本 + IV */
+  const CMP_OPT_IV = [{ kind: 'iv' }, { ...OPT_PUT, type: 'call' }];
+  /** 銘柄の値段の目盛り（OP 円 = 整数か小数 1 桁・桁区切り） */
+  const OP_TICK = /^\d{1,3}(,\d{3})*(\.\d)?$/;
   const cmpStats = { pass: 0, total: 0 };
 
   /** 市場の見え方を開く（PC は市場の Seg、それ以外は IV のパネルの見出しの Seg。スマホはシートも作る） */
@@ -204,7 +235,7 @@ export function compareChecks(h) {
       if (!r.ticksInside) bad.push('目盛りの文字が svg の外');
       if (r.left.length < 2 || r.right.length < 2)
         bad.push(`目盛り 左 ${r.left.length}・右 ${r.right.length}`);
-      if (!r.right.every((t) => /^\d{1,3}(,\d{3})*$/.test(t)))
+      if (!r.right.every((t) => (want.rightRe ?? /^\d{1,3}(,\d{3})*$/).test(t)))
         bad.push(`右の目盛り ${r.right.join(' ')}`);
       if (r.units.join(',') !== want.units) bad.push(`単位の札 ${r.units.join(',')}`);
     }
@@ -274,9 +305,20 @@ export function compareChecks(h) {
           await cmpHeadCheck(page, `${lbl} ${w}x${h}`);
         }
         // #440: 最も混む組・HV が 1 本の組（端末の設定を書き換えて読み直す）
-        for (const [name, picks, want] of [
+        for (const [name, picks, want, tf] of [
           ['最も混む組', CMP_DENSE, { lines: 3, units: '%,円', hvn: true }],
           ['HV 1 本', CMP_HV1, { lines: 2, units: '%,円', hvn: true }],
+          [
+            '銘柄 最も混む組',
+            CMP_OPT_DENSE,
+            { lines: 3, units: '%,OP 円', hvn: true, rightRe: OP_TICK },
+            '1 時間足',
+          ],
+          [
+            '銘柄 1 本 + IV',
+            CMP_OPT_IV,
+            { lines: 2, units: '%,OP 円', hvn: null, rightRe: OP_TICK },
+          ],
         ]) {
           await page.evaluate(
             ([k, v]) => localStorage.setItem(k, v),
@@ -286,13 +328,16 @@ export function compareChecks(h) {
           await waitReady(page, 'next');
           for (const sheet of w <= PHONE_MAX ? ['peek', 'full'] : [null]) {
             await openCmp(page, w, sheet ?? 'peek');
-            const lbl = `#440 ${theme} 比較 ${name}${sheet ? ` ${sheet}` : ''}`;
+            if (tf) await setCmpTf(page, tf, want.lines);
+            const opt = name.startsWith('銘柄');
+            const lbl = `#${opt ? 441 : 440} ${theme} 比較 ${name}${sheet ? ` ${sheet}` : ''}`;
+            const shot = { 'HV 1 本': 'hv1', 最も混む組: 'dense', '銘柄 最も混む組': 'opt-dense' };
             await report(
               page,
               lbl,
               w,
               h,
-              `cmp440-${name === 'HV 1 本' ? 'hv1' : 'dense'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
+              `cmp440-${shot[name] ?? 'opt-iv'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
             );
             await cmpLayoutCheck(page, `${lbl} ${w}x${h}`, want);
           }
@@ -313,7 +358,24 @@ export function compareChecks(h) {
       }
     }
     await cmpSetSweep();
-    console.log(`比較の検査（#439・#440）: ${cmpStats.pass} / ${cmpStats.total} 状態で pass`);
+    console.log(`比較の検査（#439・#440・#441）: ${cmpStats.pass} / ${cmpStats.total} 状態で pass`);
+  }
+
+  /** 比較の足を替えて、線が want 本になるまで待つ */
+  async function setCmpTf(page, label, want = 1) {
+    const b = page.locator(`section.smile .iv-tools .seg button[aria-label="${label}"]`);
+    if ((await b.getAttribute('aria-pressed')) !== 'true') await b.click();
+    await page
+      .waitForFunction(
+        (n) =>
+          [
+            ...document.querySelectorAll('section.smile .cmp-wrap path.cmp-line:not(.progress)'),
+          ].filter((p) => (p.getAttribute('d') ?? 'M0 0').length > 8).length >= n,
+        want,
+        { timeout: 10000 },
+      )
+      .catch(() => null);
+    await page.waitForTimeout(200);
   }
 
   /** 系列の設定の吹き出しを開く（開いていなければ） */
@@ -331,9 +393,9 @@ export function compareChecks(h) {
       const b = pop.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const items = [...pop.querySelectorAll('.seg > button, .chip, .k')].filter(
-        (e) => e.getClientRects().length > 0,
-      );
+      const items = [
+        ...pop.querySelectorAll('.seg > button, .chip, .k, .stepper > button, .stepper .val, .tag'),
+      ].filter((e) => e.getClientRects().length > 0);
       const cut = items.filter((e) => {
         const q = e.getBoundingClientRect();
         return (
@@ -398,6 +460,7 @@ export function compareChecks(h) {
         for (const [name, picks] of [
           ['最も混む組', CMP_DENSE],
           ['同じ種類 2 本', CMP_PAIR],
+          ['銘柄', CMP_OPT_DENSE],
         ]) {
           const ctx = await newContext(
             { width: w, height: h },
@@ -409,13 +472,13 @@ export function compareChecks(h) {
           for (const sheet of w <= PHONE_MAX && w === 360 ? ['peek', 'full'] : [null]) {
             await openCmp(page, w, sheet ?? 'peek');
             await openCmpSet(page);
-            const lbl = `#440 ${theme} 系列の設定 ${name}${sheet ? ` ${sheet}` : ''}`;
+            const lbl = `#${name === '銘柄' ? 441 : 440} ${theme} 系列の設定 ${name}${sheet ? ` ${sheet}` : ''}`;
             await report(
               page,
               lbl,
               w,
               h,
-              `cmpset-${name === '同じ種類 2 本' ? 'pair' : 'dense'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
+              `cmpset-${{ '同じ種類 2 本': 'pair', 銘柄: 'opt' }[name] ?? 'dense'}-${w}x${h}-${theme}${sheet ? `-${sheet}` : ''}`,
             );
             await cmpSetLayout(page, `${lbl} ${w}x${h}`);
             // Esc で閉じる
@@ -749,7 +812,210 @@ export function compareChecks(h) {
       await c5.close();
     }
     await cmpSetFlows(vp);
+    await cmpOptFlows(vp);
     check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+  }
+
+  /** 銘柄の推移のパネルのツールの行の選択（足・表示の形） */
+  const optTools = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('section.smile .iv-tools .seg button[aria-pressed="true"]')]
+        .map((b) => b.getAttribute('aria-label'))
+        .join(','),
+    );
+  /** 比較の銘柄の線の数 */
+  const optLines = (page) =>
+    page.evaluate(
+      () =>
+        [
+          ...document.querySelectorAll('section.smile .cmp-wrap path.cmp-line.opt:not(.progress)'),
+        ].filter((q) => (q.getAttribute('d') ?? 'M0 0').length > 8).length,
+    );
+  const waitOptLines = (page, n) =>
+    page
+      .waitForFunction(
+        (k) =>
+          [
+            ...document.querySelectorAll(
+              'section.smile .cmp-wrap path.cmp-line.opt:not(.progress)',
+            ),
+          ].filter((q) => (q.getAttribute('d') ?? 'M0 0').length > 8).length === k,
+        n,
+        { timeout: 8000 },
+      )
+      .catch(() => null);
+
+  /** #441 AC10: 銘柄の手順（360×780 タッチ・1440×900 マウス） */
+  async function cmpOptFlows(vp) {
+    const w = vp.width;
+    const touch = w <= PHONE_MAX;
+    const tag = `#441 銘柄 ${w}x${vp.height}`;
+    const opts = touch ? { hasTouch: true, isMobile: true } : {};
+    const ctx = await newContext(
+      vp,
+      { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText('dark') },
+      'dark',
+      opts,
+    );
+    let optReq = 0;
+    ctx.on('request', (r) => {
+      if (new URL(r.url()).pathname.startsWith('/fixtures/option_bars')) optReq++;
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(pageUrl('next'));
+    await waitReady(page, 'next');
+    // (7) 銘柄の推移のパネル（板の K から）の足・表示の形を控える
+    await openOptFromBoard(page, w, 'put');
+    const tools0 = await optTools(page);
+    // (1) [銘柄を足す] で線が 1 本増え、読み取りに銘柄の名前と値、右の軸の札が OP 円
+    await openCmp(page, w);
+    await openCmpSet(page);
+    await page.locator('section.smile .popover.cmp-set .chip:text-is("銘柄を足す")').click();
+    await waitOptLines(page, 1);
+    await page.waitForTimeout(300);
+    let st = await cmpState(page);
+    const optName = st?.names[2] ?? '';
+    check(
+      `${tag} [銘柄を足す] で線 3 本・読み取りに「${optName}」と値「${st?.readout[2]}」・単位の札 ${st?.units.join(',')}`,
+      st?.lines === 3 &&
+        /^\d+月限 [\d,]+C$/.test(optName) &&
+        !(st.readout[2] ?? '').endsWith('—') &&
+        st.units.join(',') === '%,OP 円',
+    );
+    // (2) [IV] で左の 1 軸・名前の末尾が IV
+    await page
+      .locator('section.smile .popover.cmp-set button[aria-label="IV（気配の IV）"]')
+      .click();
+    await page.waitForTimeout(300);
+    st = await cmpState(page);
+    check(
+      `${tag} 銘柄の [IV] で左の 1 軸・名前「${st?.names[2]}」`,
+      st?.units.length === 0 && st.right.length === 0 && (st.names[2] ?? '').endsWith(' IV'),
+    );
+    // (3) 行使価格を続けて 5 回送る → 送り終えてから要求 1 回
+    const plus = page.locator(
+      'section.smile .popover.cmp-set .stepper button[aria-label$="の行使価格を増やす"]',
+    );
+    const r0 = optReq;
+    for (let i = 0; i < 5; i++) await plus.click();
+    const r1 = optReq;
+    await page.waitForTimeout(1200);
+    const r2 = optReq;
+    check(
+      `${tag} 行使価格の 5 回の送りの間は 0 回（${r1 - r0}）・送り終えて 1 回（${r2 - r0}）`,
+      r1 === r0 && r2 - r0 === 1,
+    );
+    // (4) 1 分足で銘柄の線が消えて注記、日足に戻すと線が戻る（要求は増えない）
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await waitOptLines(page, 1);
+    await page.click('section.smile .iv-tools .seg button[aria-label="1 分足"]');
+    await page.waitForTimeout(800);
+    const note = (
+      await page.locator('section.smile .cmp-note, section.smile .iv-empty').allTextContents()
+    ).join('');
+    const n1m = await optLines(page);
+    const r3 = optReq;
+    await page.click('section.smile .iv-tools .seg button[aria-label="日足"]');
+    await waitOptLines(page, 1);
+    const n1d = await optLines(page);
+    check(
+      `${tag} 1 分足で銘柄の線 ${n1m} 本・「${note}」、日足で ${n1d} 本・要求 +${optReq - r3}`,
+      n1m === 0 && note.includes('銘柄は 1 時間・日・週足だけ') && n1d === 1 && optReq === r3,
+    );
+    // (6) 再読み込みで銘柄の系列が戻る
+    const saved = await page.evaluate((k) => localStorage.getItem(k), PREFS_KEY);
+    const names0 = (await cmpState(page))?.names.join(',');
+    await page.reload();
+    await waitReady(page, 'next');
+    await openCmp(page, w);
+    await waitOptLines(page, 1);
+    st = await cmpState(page);
+    check(
+      `${tag} 再読み込みで銘柄の系列が戻る（${st?.names.join(' / ')}）`,
+      st?.names.join(',') === names0 && (st?.names[2] ?? '').endsWith(' IV'),
+    );
+    // 板に無い過去の銘柄（合成の板の限月より前の取引最終日。dev の合成の応答は足を返す）
+    const past = JSON.parse(saved ?? '{}');
+    past.compare = (past.compare ?? []).map((x) =>
+      x.kind === 'opt' ? { ...x, ltd: '2026-10-08' } : x,
+    );
+    await page.evaluate(([k, v]) => localStorage.setItem(k, v), [PREFS_KEY, JSON.stringify(past)]);
+    await page.reload();
+    await waitReady(page, 'next');
+    await openCmp(page, w);
+    await waitOptLines(page, 1);
+    const pastLines = await optLines(page);
+    await openCmpSet(page);
+    const offTag = await page
+      .locator('section.smile .popover.cmp-set .cmp-set-row.strike .tag')
+      .allTextContents();
+    check(
+      `${tag} 板に無い銘柄を線 ${pastLines} 本で描き、設定に「${offTag.join('')}」`,
+      pastLines === 1 && offTag.join('') === '板に無い銘柄',
+    );
+    await page.keyboard.press('Escape');
+    // (7) 銘柄の推移のパネルの足・表示の形は同じ
+    await openOptFromBoard(page, w, 'put');
+    const tools1 = await optTools(page);
+    check(`${tag} 銘柄の推移の足・表示の形が同じ（${tools1}）`, tools1 === tools0 && tools0 !== '');
+    check(`${tag} ページのエラーなし`, errors.length === 0, errors.join(' / '));
+    await ctx.close();
+    // (5) 503: ほかの系列を描いたまま「〈名前〉を読めません」+ [再試行]
+    {
+      const c2 = await newContext(
+        vp,
+        { [WORKSPACE_KEY]: twoLegs, [PREFS_KEY]: prefsText('dark', { compare: CMP_OPT_IV }) },
+        'dark',
+        opts,
+      );
+      let block = true;
+      await c2.route('**/fixtures/option_bars**', (route) =>
+        block ? route.fulfill({ status: 503, body: '' }) : route.continue(),
+      );
+      const p2 = await c2.newPage();
+      await p2.goto(pageUrl('next'));
+      await waitReady(p2, 'next');
+      await openCmp(p2, w);
+      await p2.waitForSelector('section.smile .cmp-failed', { timeout: 8000 }).catch(() => null);
+      let s2 = await cmpState(p2);
+      check(
+        `${tag} 銘柄 503: IV を描いたまま「${s2?.badge}」`,
+        s2?.lines === 1 &&
+          /^\d+月限 [\d,]+C を読めません/.test(s2.badge) &&
+          s2.badge.includes('再試行'),
+      );
+      block = false;
+      await p2.click('section.smile .cmp-failed button:text-is("再試行")');
+      await waitOptLines(p2, 1);
+      s2 = await cmpState(p2);
+      check(
+        `${tag} 銘柄の [再試行] で描く`,
+        s2?.lines === 2 && s2.badge === '',
+        `札「${s2?.badge}」`,
+      );
+      await c2.close();
+    }
+    // (8) 板なしで [銘柄を足す] が押せない（理由は title）
+    {
+      const c4 = await newContext(vp, { [PREFS_KEY]: prefsText('dark') }, 'dark', opts);
+      await routeNoBoard(c4);
+      const p4 = await c4.newPage();
+      await p4.goto(pageUrl('next'));
+      await waitReady(p4, 'next');
+      await openCmp(p4, w);
+      await openCmpSet(p4);
+      const add = p4.locator('section.smile .popover.cmp-set .chip:text-is("銘柄を足す")');
+      const dis = await add.getAttribute('aria-disabled');
+      const title = await add.getAttribute('title');
+      check(
+        `${tag} 板なしで [銘柄を足す] が aria-disabled（${title}）`,
+        dis === 'true' && title === '板がありません',
+      );
+      await c4.close();
+    }
   }
 
   /** 市場のパネルの線の path の d（IV 推移・先物推移の線と EMA。比較の設定で変わらないこと） */

@@ -2,7 +2,7 @@
  * 比較（#439。docs/ui-redesign.md §4.9）。部品は ui/next/market/CmpHistory.tsx・CmpPlot.tsx。ツールの行・読み取りの行・
  * 描画域・状態の札は IV 推移と同じクラス（iv.css の .iv-tools・.iv-readout・.iv-wrap・.iv-state・.iv-badge）で、ここは
  * 系列の行・線・色の見本・単位の札・右の縦軸の札・系列の設定の吹き出し（#440。CmpSettings.tsx）だけ。色はトークンだけ
- * （--cmp-iv・--cmp-hv・--cmp-fut）
+ * （--cmp-iv・--cmp-hv・--cmp-fut・--cmp-opt）
  */
 
 /*
@@ -140,6 +140,11 @@
   border-color: var(--cmp-fut);
 }
 
+.cmp-ro .k.opt::before,
+.cmp-set .k.opt::before {
+  border-color: var(--cmp-opt);
+}
+
 .cmp-ro .k.thin::before,
 .cmp-set .k.thin::before {
   border-top-width: 1px;
@@ -217,6 +222,10 @@
   stroke: var(--cmp-fut);
 }
 
+.cmp-wrap .cmp-line.opt {
+  stroke: var(--cmp-opt);
+}
+
 .cmp-wrap .cmp-dot.iv {
   fill: var(--cmp-iv);
 }
@@ -227,6 +236,10 @@
 
 .cmp-wrap .cmp-dot.fut {
   fill: var(--cmp-fut);
+}
+
+.cmp-wrap .cmp-dot.opt {
+  fill: var(--cmp-opt);
 }
 
 /* 右の縦軸の目盛り（左は iv.css の .ty = 右寄せ） */
@@ -279,6 +292,15 @@
   translate: calc(var(--cmp-set-btn-w) - 100%) calc(-100% - var(--sp-1));
 }
 
+/*
+ * 上下どちらの余りにも入らない（#441。銘柄のブロックが 2 つあるとスマホの覗くで入らない。Popover の .tall = hintTall）: 窓の
+ * 上端から（--sp-2）開く。高さは上の max-height（窓 − 16px）まで、中だけスクロール。横はボタンの右端に揃えたまま
+ */
+.popover.cmp-set.fit.tall {
+  top: var(--sp-2);
+  translate: calc(var(--cmp-set-btn-w) - 100%) 0;
+}
+
 .cmp-set-blk {
   display: flex;
   flex-direction: column;
@@ -315,4 +337,22 @@
 /* 期間の 8 つは 1 行に入るよう詰める（ボタンの幅の床 24px は parts.css の min-width のまま） */
 .popover.cmp-set .period .seg > button {
   padding: 0 3px;
+}
+
+/*
+ * 銘柄のブロック（#441）の行使価格の行（板の行使価格を 1 本ずつ送る Stepper。板に無い銘柄はその代わりにタグ）と、ブロックの
+ * 一覧の後ろの [銘柄を足す]
+ */
+.popover.cmp-set {
+  --cmp-strike-w: 140px;
+}
+
+.cmp-set-row.strike > .stepper {
+  width: var(--cmp-strike-w);
+}
+
+.cmp-set-add {
+  display: flex;
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--line);
 }

@@ -91,3 +91,25 @@ export function hintAbove(
   if (btnBottom + g + height <= viewBottom) return false;
   return btnTop - g - height >= viewTop;
 }
+
+/**
+ * ポップオーバーが窓の上下のどちらにも入らないか（#441。比較の系列の設定で銘柄のブロックが 2 つあると、スマホの覗くでボタンの
+ * 上下どちらの余りにも入らない）。下に開くと窓の下端を越え、上に開いても窓の上端を越えるときだけ true（引数は hintAbove と
+ * 同じ）。true のとき Popover（fit）は窓の上端に寄せて開き、高さは窓まで・中だけスクロール（.tall）
+ */
+export function hintTall(
+  btnTop: number,
+  btnBottom: number,
+  gap: number,
+  height: number,
+  viewTop: number,
+  viewBottom: number,
+): boolean {
+  if (
+    ![btnTop, btnBottom, gap, height, viewTop, viewBottom].every(Number.isFinite) ||
+    !(height > 0)
+  )
+    return false;
+  const g = Math.max(0, gap);
+  return btnBottom + g + height > viewBottom && btnTop - g - height < viewTop;
+}

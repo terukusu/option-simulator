@@ -11,9 +11,15 @@
  *   切るのは各系列の自分の足での既存の欠けの規則（ui/view/ivHistory.ts の lineSegments）と、HV の値の無い取引日
  * - HV は日次（ui/view/hvSeries.ts の hvForBars。1 分〜日足は足の取引日の値、週足・月足は期間の最後の日の値）
  * - 縦軸は単位ごと（% は左、円は右。単位が 1 種なら左だけ）。範囲はその軸の系列の見えている値（軸ごとに独立）
- * - 色は持たない（CSS のクラス名だけ。トークンは --cmp-iv・--cmp-fut・--cmp-hv）
+ * - 色は持たない（CSS のクラス名だけ。トークンは --cmp-iv・--cmp-fut・--cmp-hv・--cmp-opt）
+ * - #441: 銘柄（OP の 1 銘柄 = 取引最終日 × 行使価格 × C/P の気配の値段か気配の IV）。値段は単位「OP円」（札「OP 円」。先物の
+ *   円とは別の軸）、IV は %。使える足は 1 時間・日・週足だけ（cmpOptTf）。横軸は銘柄の足の口（port = ltd|k|type。値段と IV で
+ *   共有）も入れた N 個の口の和集合（cmpAxis の第 3 引数）。銘柄固有の板・足の並び・確定前・操作は ui/view/compareOpt.ts
  */
 
+import type { OptBar } from '../../data';
+import type { OptionType } from '../../model';
+import { weekStart } from '../../model/bars';
 import { ema, sma } from '../../model/technicals';
 import type { Domain } from '../chart/scale';
 import { linear, niceTicks, padDomain } from '../chart/scale';
@@ -38,8 +44,11 @@ import {
   lineSegments,
   resolveIvViewport,
 } from './ivHistory';
+import { fmtOptPrice, type OptTf, optQuoteIv } from './optHistory';
 
-export type CmpKind = 'iv' | 'fut' | 'hv';
+export type CmpKind = 'iv' | 'fut' | 'hv' | 'opt';
+/** 銘柄の値（#441。price = 気配の中値の足・iv = 気配の IV の中値） */
+export type CmpOptValue = 'price' | 'iv';
 
 /** 足の値（始・高・安・終。#440。HV は日次の 1 個の値なので持たない） */
 export type CmpField = 'o' | 'h' | 'l' | 'c';
@@ -77,7 +86,27 @@ export interface CmpMaPart {
 export type CmpPick =
   | ({ kind: 'iv' } & CmpFieldPart & CmpMaPart)
   | ({ kind: 'fut' } & CmpFieldPart & CmpMaPart)
-  | ({ kind: 'hv'; n: HvWindow } & CmpMaPart);
+  | ({ kind: 'hv'; n: HvWindow } & CmpMaPart)
+  /**
+   * #441 銘柄（ltd = 取引最終日 YYYY-MM-DD・k = 行使価格・type = call / put）。値段は v を持たない（終は f も持たない）、IV は
+   * v: 'iv' で f を持たない（IV は足ごとに 1 個の値）
+   */
+  | ({ kind: 'opt'; ltd: string; k: number; type: OptionType; v?: 'iv' } & CmpFieldPart &
+      CmpMaPart);
+
+/** 銘柄の読み込みの口（値段と IV で共有 = 1 回の読み込み） */
+export interface CmpOptPort {
+  /** 口のキー（ltd|k|type） */
+  port: string;
+  ltd: string;
+  k: number;
+  type: OptionType;
+}
+
+/** 銘柄の口のキー（ltd|k|type） */
+export function cmpOptPortKey(t: { ltd: string; k: number; type: OptionType }): string {
+  return `${t.ltd}|${t.k}|${t.type}`;
+}
 
 /** 解決した系列の定義（unit は単位の文字列。cls は CSS のクラス = 色のトークン。key は線・読み取りのキー） */
 export interface CmpSeriesDef {
@@ -92,6 +121,8 @@ export interface CmpSeriesDef {
   cls: string;
   /** HV の本数（HV だけ） */
   n?: HvWindow;
+  /** 銘柄（#441。銘柄だけ） */
+  opt?: CmpOptPort & { v: CmpOptValue };
   /** 足の値（HV は 'c' = 日次の値そのまま） */
   f: CmpField;
   /** 移動平均（無ければ null） */
@@ -107,18 +138,24 @@ export const CMP_MAX_UNITS = 2;
 /** 同じ種類の本数の上限（設定違いで 2 本まで。3 本目は同じ色が 3 本になる） */
 export const CMP_MAX_SAME_KIND = 2;
 
-/** 単位ごとの目盛りの列の幅（px）と値の書式（% = IV 推移と同じ小数 2 桁、円 = 先物推移と同じ整数・桁区切り） */
+/**
+ * 単位ごとの目盛りの列の幅（px）・値の書式（% = IV 推移と同じ小数 2 桁、円 = 先物推移と同じ整数・桁区切り、OP円 = 銘柄の推移と
+ * 同じ 1 枚あたりの円）・札の字（2 軸のときの単位の札と svg の名前。#441）
+ */
 export const CMP_UNITS: Readonly<
-  Record<string, { col: number; fmt: (v: number | null | undefined) => string }>
+  Record<string, { col: number; fmt: (v: number | null | undefined) => string; tag: string }>
 > = {
-  '%': { col: IV_MARGIN.left, fmt: fmtIvPt },
-  円: { col: 48, fmt: fmtYen },
+  '%': { col: IV_MARGIN.left, fmt: fmtIvPt, tag: '%' },
+  円: { col: 48, fmt: fmtYen, tag: '円' },
+  OP円: { col: 48, fmt: fmtOptPrice, tag: 'OP 円' },
 };
 /** 単位の左右の優先（1 つ目が左、2 つ目が右。表に無い単位は出た順で後ろ） */
-const UNIT_ORDER = ['%', '円'];
+const UNIT_ORDER = ['%', '円', 'OP円'];
 /** 表に無い単位の列の幅・書式 */
 const UNIT_FALLBACK = { col: IV_MARGIN.left, fmt: (v: number | null | undefined) => fmtNum(v, 2) };
-const unitOf = (u: string) => CMP_UNITS[u] ?? UNIT_FALLBACK;
+const unitOf = (u: string) => CMP_UNITS[u] ?? { ...UNIT_FALLBACK, tag: u };
+/** 単位の札の字（例 OP円 → OP 円） */
+export const cmpUnitTag = (u: string): string => unitOf(u).tag;
 
 /** 既定の足（HV が日次なので日足） */
 export const CMP_DEFAULT_TF: IvTf = '1d';
@@ -157,49 +194,85 @@ export const CMP_KINDS: readonly { kind: CmpKind; text: string; label: string }[
   { kind: 'hv', text: 'HV', label: 'HV（実現ボラ）を重ねる' },
 ];
 
-/** 設定をそろえた形（内部用。pick ⇔ spec） */
+/** 設定をそろえた形（内部用。pick ⇔ spec。ltd・k・type・v は銘柄だけが使う） */
 interface CmpSpec {
   kind: CmpKind;
   n: HvWindow;
   f: CmpField;
   ma: CmpMaKind | null;
   p: CmpMaPeriod;
+  ltd: string;
+  k: number;
+  type: OptionType;
+  v: CmpOptValue;
 }
 
 function specOf(p: CmpPick): CmpSpec {
+  const opt = p.kind === 'opt' ? p : null;
+  const v: CmpOptValue = opt?.v === 'iv' ? 'iv' : 'price';
   return {
     kind: p.kind,
     n: p.kind === 'hv' ? p.n : HV_DEFAULT_WINDOW,
-    f: p.kind === 'hv' ? 'c' : (p.f ?? 'c'),
+    f: p.kind === 'hv' || v === 'iv' ? 'c' : (p.f ?? 'c'),
     ma: p.ma ?? null,
     p: p.p ?? CMP_MA_DEFAULT_PERIOD,
+    ltd: opt?.ltd ?? '',
+    k: opt?.k ?? 0,
+    type: opt?.type ?? 'call',
+    v,
   };
 }
 
-/** 正規形の pick（終・MA なしのキーを作らない = #439 の形のまま書き戻る） */
+/** 正規形の pick（終・MA なしのキーを作らない = #439 の形のまま書き戻る。銘柄の IV は f を持たない） */
 function pickOf(s: CmpSpec): CmpPick {
   const ma: CmpMaPart = s.ma ? { ma: s.ma, p: s.p } : {};
   if (s.kind === 'hv') return { kind: 'hv', n: s.n, ...ma };
   const f: CmpFieldPart = s.f === 'c' ? {} : { f: s.f };
+  if (s.kind === 'opt') {
+    const base = { kind: 'opt' as const, ltd: s.ltd, k: s.k, type: s.type };
+    return s.v === 'iv' ? { ...base, v: 'iv', ...ma } : { ...base, ...f, ...ma };
+  }
   return { kind: s.kind, ...f, ...ma };
 }
 
 const KIND_NAME = { iv: 'IV', fut: '先物' } as const;
+const TYPE_MARK: Readonly<Record<OptionType, string>> = { call: 'C', put: 'P' };
 
-/** 線・読み取りのキー（設定ごとに一意。例 iv・fut:h:ema20・hv60・hv60:ema5） */
+/**
+ * 線・読み取りのキー（設定ごとに一意。例 iv・fut:h:ema20・hv60・hv60:ema5・opt:2030-12-10:30000:P:l:sma200・
+ * opt:2030-12-10:28000:C:iv:ema20）
+ */
 export function cmpPickKey(p: CmpPick): string {
-  const base = p.kind === 'hv' ? `hv${p.n}` : p.kind;
+  const base =
+    p.kind === 'hv'
+      ? `hv${p.n}`
+      : p.kind === 'opt'
+        ? `opt:${p.ltd}:${p.k}:${TYPE_MARK[p.type]}${p.v === 'iv' ? ':iv' : ''}`
+        : p.kind;
   const f = p.kind !== 'hv' && p.f ? `:${p.f}` : '';
   return `${base}${f}${p.ma ? `:${p.ma}${p.p}` : ''}`;
 }
 
-/** 名前（全文と縮めた形。例 先物 安 SMA200 / 先物 安 S200） */
+/**
+ * 名前（全文と縮めた形。例 先物 安 SMA200 / 先物 安 S200。銘柄は 12月限 30,000P 安 SMA200 / 30,000P 安 S200・
+ * 12月限 28,000C IV EMA20 / 28,000C IV E20 = 縮めた形は限月を落とす）
+ */
 function namesOf(p: CmpPick): { name: string; short: string } {
-  const base = p.kind === 'hv' ? `HV${p.n}` : KIND_NAME[p.kind];
   const f = p.kind !== 'hv' && p.f ? ` ${CMP_FIELD_TEXT[p.f]}` : '';
   const ma = p.ma ? ` ${p.ma === 'sma' ? 'SMA' : 'EMA'}${p.p}` : '';
   const ms = p.ma ? ` ${p.ma === 'sma' ? 'S' : 'E'}${p.p}` : '';
+  if (p.kind === 'opt') {
+    const m = Number(p.ltd.slice(5, 7));
+    const body = `${fmtNum(p.k)}${TYPE_MARK[p.type]}${p.v === 'iv' ? ' IV' : ''}${f}`;
+    return { name: `${m}月限 ${body}${ma}`, short: `${body}${ms}` };
+  }
+  const base = p.kind === 'hv' ? `HV${p.n}` : KIND_NAME[p.kind];
   return { name: `${base}${f}${ma}`, short: `${base}${f}${ms}` };
+}
+
+/** 銘柄の基の名前（値・MA を付けない。失敗の札「12月限 30,000P を読めません」） */
+export function cmpOptBaseName(t: { ltd: string; k: number; type: OptionType }): string {
+  return `${Number(t.ltd.slice(5, 7))}月限 ${fmtNum(t.k)}${TYPE_MARK[t.type]}`;
 }
 
 /** 選んだ系列の定義（thin = 同じ種類の 2 本目。cmpDefs が数える） */
@@ -216,6 +289,10 @@ export function cmpDef(p: CmpPick, thin = false): CmpSeriesDef {
   };
   if (p.kind === 'iv') return { kind: 'iv', unit: '%', cls: 'iv', ...common };
   if (p.kind === 'fut') return { kind: 'fut', unit: '円', cls: 'fut', ...common };
+  if (p.kind === 'opt') {
+    const opt = { port: cmpOptPortKey(p), ltd: p.ltd, k: p.k, type: p.type, v: s.v };
+    return { kind: 'opt', unit: s.v === 'iv' ? '%' : 'OP円', cls: 'opt', opt, ...common };
+  }
   return { kind: 'hv', unit: '%', cls: 'hv', n: p.n, ...common };
 }
 
@@ -253,6 +330,17 @@ const isMaKind = (v: unknown): v is CmpMaKind =>
   typeof v === 'string' && (CMP_MA_KINDS as readonly string[]).includes(v);
 const isMaPeriod = (v: unknown): v is CmpMaPeriod =>
   typeof v === 'number' && (CMP_MA_PERIODS as readonly number[]).includes(v);
+/** 実在する日付（YYYY-MM-DD。2030-02-30 などは不正） */
+const isIsoDate = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number) as [number, number, number];
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+};
+/** 行使価格（サーバーの検査 [1-9]\d{0,6} と同じ範囲の整数） */
+export const CMP_OPT_K_MAX = 9_999_999;
+const isStrike = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= CMP_OPT_K_MAX;
 
 /**
  * 1 つの要素が選べる系列か（余分なキーは無視）。f は IV・先物だけ（o / h / l / c。c は省く）、HV に f があれば不正。
@@ -268,14 +356,23 @@ function readPick(v: unknown): CmpPick | null {
     ma = o.ma;
     p = o.p;
   }
+  const none = { n: HV_DEFAULT_WINDOW, ltd: '', k: 0, type: 'call' as const, v: 'price' as const };
   if (o.kind === 'hv') {
     if (!isHvWindow(o.n) || o.f !== undefined) return null;
-    return pickOf({ kind: 'hv', n: o.n, f: 'c', ma, p });
+    return pickOf({ ...none, kind: 'hv', n: o.n, f: 'c', ma, p });
   }
-  if (o.kind !== 'iv' && o.kind !== 'fut') return null;
+  if (o.kind !== 'iv' && o.kind !== 'fut' && o.kind !== 'opt') return null;
   if (o.f !== undefined && !isField(o.f)) return null;
   const f: CmpField = o.f === undefined ? 'c' : o.f;
-  return pickOf({ kind: o.kind, n: HV_DEFAULT_WINDOW, f, ma, p });
+  if (o.kind === 'opt') {
+    // #441 銘柄: 板に無い・取引最終日を過ぎた銘柄は不正にしない（読めば描ける）。IV に f は不正
+    if (!isIsoDate(o.ltd) || !isStrike(o.k) || (o.type !== 'call' && o.type !== 'put')) return null;
+    if (o.v !== undefined && o.v !== 'iv') return null;
+    if (o.v === 'iv' && o.f !== undefined) return null;
+    const v: CmpOptValue = o.v === 'iv' ? 'iv' : 'price';
+    return pickOf({ ...none, kind: 'opt', f, ma, p, ltd: o.ltd, k: o.k, type: o.type, v });
+  }
+  return pickOf({ ...none, kind: o.kind, f, ma, p });
 }
 
 /**
@@ -307,8 +404,8 @@ export function sameCmpPicks(a: readonly CmpPick[], b: readonly CmpPick[]): bool
   return a.length === b.length && a.every((p, i) => cmpPickKey(p) === cmpPickKey(b[i] as CmpPick));
 }
 
-/** 末尾に足せる組か（足せれば足した組、足せなければ同じ参照） */
-function addIfCan(ps: readonly CmpPick[], pick: CmpPick): readonly CmpPick[] | null {
+/** 末尾に足せる組か（足せれば足した組、足せなければ null） */
+export function addIfCan(ps: readonly CmpPick[], pick: CmpPick): readonly CmpPick[] | null {
   return cmpCanAdd(cmpDefs(ps), cmpDef(pick)) ? [...ps, pick] : null;
 }
 
@@ -325,6 +422,8 @@ export function cmpToggle(
     const rest = ps.filter((p) => p.kind !== kind);
     return rest.length === 0 ? ps : rest;
   }
+  // 銘柄は種類のトグルに無い（[銘柄を足す] = ui/view/compareOpt.ts の cmpAddOpt）
+  if (kind === 'opt') return ps;
   const pick: CmpPick = kind === 'hv' ? { kind, n } : { kind };
   return addIfCan(ps, pick) ?? ps;
 }
@@ -341,7 +440,9 @@ const MA_SIBLING_ORDER: readonly (CmpMaKind | null)[] = [null, 'ema', 'sma'];
 
 /**
  * [もう 1 本]（i 番目の系列と同じ種類の 2 本目を末尾に足す）。IV・先物は同じ値（f）で MA を なし → EMA20 → SMA20 の順に、
- * HV は N を 60 → 20 → 10 → 5 の順に元と違う最初の N（MA なし）で、cmpCanAdd を通る最初の候補。無ければ同じ参照
+ * HV は N を 60 → 20 → 10 → 5 の順に元と違う最初の N（MA なし）で、cmpCanAdd を通る最初の候補。銘柄（#441）は同じ銘柄・
+ * 同じ値段 / IV・同じ f で MA を なし → EMA20 → SMA20、どれも通らなければもう片方（値段なら IV、IV なら値段の終。MA なし）。
+ * 無ければ同じ参照
  */
 export function cmpAddSibling(ps: readonly CmpPick[], i: number): readonly CmpPick[] {
   const cur = ps[i];
@@ -351,6 +452,14 @@ export function cmpAddSibling(ps: readonly CmpPick[], i: number): readonly CmpPi
     s.kind === 'hv'
       ? HV_SIBLING_ORDER.filter((n) => n !== s.n).map((n) => ({ ...s, n, ma: null }))
       : MA_SIBLING_ORDER.map((ma) => ({ ...s, ma, p: CMP_MA_DEFAULT_PERIOD }));
+  if (s.kind === 'opt')
+    cands.push({
+      ...s,
+      v: s.v === 'iv' ? 'price' : 'iv',
+      f: 'c',
+      ma: null,
+      p: CMP_MA_DEFAULT_PERIOD,
+    });
   for (const c of cands) {
     const next = addIfCan(ps, pickOf(c));
     if (next) return next;
@@ -392,17 +501,25 @@ export function cmpRemoveAt(ps: readonly CmpPick[], i: number): readonly CmpPick
   return ps.filter((_, k) => k !== i);
 }
 
-/** 系列の設定の変更（f = 値、ma = 移動平均（null = なし）、p = 期間、n = HV の日数） */
+/**
+ * 系列の設定の変更（f = 値、ma = 移動平均（null = なし）、p = 期間、n = HV の日数。銘柄（#441）は v = 値段 / IV、ltd・k・
+ * type = 銘柄そのもの）
+ */
 export interface CmpPatch {
   f?: CmpField;
   ma?: CmpMaKind | null;
   p?: CmpMaPeriod;
   n?: HvWindow;
+  v?: CmpOptValue;
+  ltd?: string;
+  k?: number;
+  type?: OptionType;
 }
 
 /**
- * i 番目の系列の設定を替える（正規形: 終は省く・MA なしで期間も消す・MA を付けるとき期間が無ければ 20）。HV の f・IV / 先物の
- * n・MA なしの p は効かない。元と同じ・ほかの系列と同じ設定になる・範囲外は同じ参照
+ * i 番目の系列の設定を替える（正規形: 終は省く・MA なしで期間も消す・MA を付けるとき期間が無ければ 20・銘柄の IV は f を
+ * 持たない（IV にすると終に戻る））。HV の f・IV / 先物の n・MA なしの p・銘柄以外の v / ltd / k / type・銘柄の IV の f は
+ * 効かない。元と同じ・ほかの系列と同じ設定になる・単位が 3 種になる（銘柄の値段 ⇄ IV）・範囲外は同じ参照
  */
 export function cmpUpdateAt(
   ps: readonly CmpPick[],
@@ -413,7 +530,15 @@ export function cmpUpdateAt(
   if (!cur) return ps;
   const s = specOf(cur);
   const next: CmpSpec = { ...s };
-  if (patch.f !== undefined && s.kind !== 'hv') next.f = patch.f;
+  if (s.kind === 'opt') {
+    if (patch.v !== undefined) next.v = patch.v;
+    if (patch.ltd !== undefined) next.ltd = patch.ltd;
+    if (patch.k !== undefined) next.k = patch.k;
+    if (patch.type !== undefined) next.type = patch.type;
+    if (next.v === 'iv') next.f = 'c';
+  }
+  if (patch.f !== undefined && s.kind !== 'hv' && !(s.kind === 'opt' && next.v === 'iv'))
+    next.f = patch.f;
   if (patch.n !== undefined && s.kind === 'hv') next.n = patch.n;
   if (patch.ma !== undefined) next.ma = patch.ma;
   if (patch.p !== undefined && next.ma) next.p = patch.p;
@@ -422,7 +547,8 @@ export function cmpUpdateAt(
   const key = cmpPickKey(pick);
   if (key === cmpPickKey(cur)) return ps;
   if (ps.some((p, k) => k !== i && cmpPickKey(p) === key)) return ps;
-  return ps.map((p, k) => (k === i ? pick : p));
+  const out = ps.map((p, k) => (k === i ? pick : p));
+  return unitsOf(cmpDefs(out)).length > CMP_MAX_UNITS ? ps : out;
 }
 
 /** 系列の行の HV の日数: HV がちょうど 1 本のとき、その N だけを替える（MA は保つ）。ほかは同じ参照 */
@@ -446,12 +572,14 @@ export function cmpHvWindows(ps: readonly CmpPick[]): HvWindow[] {
 }
 
 /**
- * 読み取りの行を色の見本と値だけにするか（パネルの幅 < 520px の段。値（終以外）か移動平均を持つ系列が CMP_DENSE_MIN 本以上のとき。
- * 名前は読み上げ・ホバーに全文）
+ * 読み取りの行を色の見本と値だけにするか（パネルの幅 < 520px の段。値（終以外）か移動平均を持つ系列か銘柄（#441。名前が長い）が
+ * CMP_DENSE_MIN 本以上のとき。名前は読み上げ・ホバーに全文）
  */
 export const CMP_DENSE_MIN = 2;
 export function cmpReadoutDense(defs: readonly CmpSeriesDef[]): boolean {
-  return defs.filter((d) => d.f !== 'c' || d.ma !== null).length >= CMP_DENSE_MIN;
+  return (
+    defs.filter((d) => d.f !== 'c' || d.ma !== null || d.kind === 'opt').length >= CMP_DENSE_MIN
+  );
 }
 
 /**
@@ -461,6 +589,26 @@ export function cmpReadoutDense(defs: readonly CmpSeriesDef[]): boolean {
 export function cmpNeeds(ps: readonly CmpPick[]): { iv: boolean; fut: boolean; daily: boolean } {
   const has = (k: CmpKind) => ps.some((p) => p.kind === k);
   return { iv: has('iv') || (has('hv') && !has('fut')), fut: has('fut'), daily: has('hv') };
+}
+
+/** 銘柄の足（#441。1 時間・日・週足だけ。ほかの足は null = 銘柄は描かない・読まない） */
+export function cmpOptTf(tf: IvTf): OptTf | null {
+  return tf === '1h' || tf === '1d' || tf === '1w' ? tf : null;
+}
+
+/**
+ * 銘柄の読む口（#441。/api/option_bars。選んだ銘柄の口を重複なし・defs の順で。値段と IV は同じ口）。足が銘柄の対象外
+ * （cmpOptTf が null）なら空
+ */
+export function cmpOptPorts(ps: readonly CmpPick[], tf: IvTf = CMP_DEFAULT_TF): CmpOptPort[] {
+  if (cmpOptTf(tf) === null) return [];
+  const out: CmpOptPort[] = [];
+  for (const p of ps) {
+    if (p.kind !== 'opt') continue;
+    const port = cmpOptPortKey(p);
+    if (!out.some((x) => x.port === port)) out.push({ port, ltd: p.ltd, k: p.k, type: p.type });
+  }
+  return out;
 }
 
 /** 左右の軸の単位（1 種なら左だけ） */
@@ -481,49 +629,94 @@ export type CmpSrc = 'iv' | 'fut';
 
 /**
  * 横軸（選んだ足の系列の t の和集合）。at.<口>[i] = 横軸の i 番目の足の、その口の足の index（無ければ −1）。
- * idx.<口>[k] = その口の k 番目の足の横軸の index（at の逆）。口を使わなければ null
+ * idx.<口>[k] = その口の k 番目の足の横軸の index（at の逆）。口を使わなければ null。opt = 銘柄の口ごとの at / idx（#441）
  */
 export interface CmpAxis {
   bars: readonly { t: number }[];
   at: Record<CmpSrc, Int32Array | null>;
   idx: Record<CmpSrc, Int32Array | null>;
+  opt: ReadonlyMap<string, { at: Int32Array; idx: Int32Array }>;
 }
 
-/** 横軸を作る（どちらも t の昇順・重複なし）。O(|iv| + |fut|) */
+/** 横軸に入れる銘柄の口（port = 口のキー、bars = 線と同じ足の並び = cmpOptBarsOf の結果） */
+export interface CmpAxisOpt {
+  port: string;
+  bars: readonly { t: number }[];
+}
+
+const NO_AXIS_OPT: ReadonlyMap<string, { at: Int32Array; idx: Int32Array }> = new Map();
+
+/**
+ * 横軸を作る（どの口も t の昇順・重複なし）。O(Σ足 × 口)（口は IV・先物・銘柄 2 つまで）。週足（tf = '1w'）は銘柄の足の t を、
+ * 同じ週（weekStart）の IV（無ければ先物、どちらも無ければ先の銘柄の口）の週足の t に置き換えてから並べる（週の最初の
+ * 日足の t が口ごとに違っても同じ週を 1 本にする。銘柄 2 口だけの組も。週は 1 本ずつなので並びと一意は保つ）。第 3・4 引数を省けば #439 と同じ結果
+ */
 export function cmpAxis(
   iv: readonly { t: number }[] | null,
   fut: readonly { t: number }[] | null,
+  opt: readonly CmpAxisOpt[] = [],
+  tf?: IvTf,
 ): CmpAxis {
-  const a = iv ?? [];
-  const b = fut ?? [];
+  let weekT: Map<number, number> | null = null;
+  if (tf === '1w' && opt.length > 0) {
+    weekT = new Map();
+    for (const b of fut ?? []) weekT.set(weekStart(b.t), b.t);
+    for (const b of iv ?? []) weekT.set(weekStart(b.t), b.t);
+    // IV・先物の無い週は先の銘柄の口の t（#441 レビュー B1。銘柄 2 口だけの組で同じ週が 2 本に割れない）
+    for (const o of opt)
+      for (const b of o.bars) {
+        const ws = weekStart(b.t);
+        if (!weekT.has(ws)) weekT.set(ws, b.t);
+      }
+  }
+  const wt = weekT;
+  const srcs: (readonly { t: number }[] | null)[] = [
+    iv,
+    fut,
+    ...opt.map((o) => (wt ? o.bars.map((b) => ({ t: wt.get(weekStart(b.t)) ?? b.t })) : o.bars)),
+  ];
+  const m = srcs.length;
+  const pos = new Array<number>(m).fill(0);
+  const at: number[][] = srcs.map(() => []);
+  const idx = srcs.map((s) => new Int32Array(s ? s.length : 0));
   const bars: { t: number }[] = [];
-  const atA: number[] = [];
-  const atB: number[] = [];
-  const idxA = new Int32Array(a.length);
-  const idxB = new Int32Array(b.length);
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    const ta = i < a.length ? (a[i] as { t: number }).t : Number.POSITIVE_INFINITY;
-    const tb = j < b.length ? (b[j] as { t: number }).t : Number.POSITIVE_INFINITY;
-    const t = Math.min(ta, tb);
+  for (;;) {
+    let t = Number.POSITIVE_INFINITY;
+    for (let s = 0; s < m; s++) {
+      const a = srcs[s];
+      const j = pos[s] as number;
+      if (a && j < a.length) t = Math.min(t, (a[j] as { t: number }).t);
+    }
+    if (t === Number.POSITIVE_INFINITY) break;
     const k = bars.length;
     bars.push({ t });
-    if (ta === t) {
-      atA.push(i);
-      idxA[i] = k;
-      i++;
-    } else atA.push(-1);
-    if (tb === t) {
-      atB.push(j);
-      idxB[j] = k;
-      j++;
-    } else atB.push(-1);
+    for (let s = 0; s < m; s++) {
+      const a = srcs[s];
+      const j = pos[s] as number;
+      if (a && j < a.length && (a[j] as { t: number }).t === t) {
+        (at[s] as number[]).push(j);
+        (idx[s] as Int32Array)[j] = k;
+        pos[s] = j + 1;
+      } else (at[s] as number[]).push(-1);
+    }
   }
+  const optMap =
+    opt.length === 0
+      ? NO_AXIS_OPT
+      : new Map(
+          opt.map((o, q) => [
+            o.port,
+            { at: Int32Array.from(at[q + 2] as number[]), idx: idx[q + 2] as Int32Array },
+          ]),
+        );
   return {
     bars,
-    at: { iv: iv ? Int32Array.from(atA) : null, fut: fut ? Int32Array.from(atB) : null },
-    idx: { iv: iv ? idxA : null, fut: fut ? idxB : null },
+    at: {
+      iv: iv ? Int32Array.from(at[0] as number[]) : null,
+      fut: fut ? Int32Array.from(at[1] as number[]) : null,
+    },
+    idx: { iv: iv ? (idx[0] as Int32Array) : null, fut: fut ? (idx[1] as Int32Array) : null },
+    opt: optMap,
   };
 }
 
@@ -555,7 +748,18 @@ export interface CmpLinesInput {
   fut: CmpBarsIn | null;
   /** HV の日次（N ごとの hvDaily の結果。読めていなければ null、その N が無ければその線は値なし） */
   hv: ReadonlyMap<HvWindow, readonly HvDay[]> | null;
+  /**
+   * 銘柄の足（#441。口のキー → cmpOptBarsOf の足の並び（横軸と同じ配列）と右端の足が確定前か = cmpOptInProgress）。
+   * 読めていない口・足の対象外は値なし
+   */
+  opt?: ReadonlyMap<string, CmpOptIn> | null;
   nonTradingDays: ReadonlySet<string>;
+}
+
+/** 銘柄の口の入力（#441） */
+export interface CmpOptIn {
+  bars: readonly OptBar[];
+  inProgress: boolean;
 }
 
 /** 移動平均（model/technicals.ts の sma / ema をそのまま使う。ウォームアップは null） */
@@ -605,6 +809,70 @@ function barLine(
 }
 
 /**
+ * 銘柄の線（#441）。値段は気配の中値の足の f（口の足は全部気配あり = cmpOptBarsOf）、IV は気配の IV の中値（optQuoteIv。無い
+ * 足は値なし）。MA は値のある足を詰めた並びに掛けて元の位置へ戻す（IV の値の無い足をまたいで数える = 途切れない）。区間は
+ * lineSegments の時間の欠けと、IV の値の無い足で切る。ウォームアップは値なし。足の対象外（cmpOptTf が null）は値なし
+ */
+function optLine(
+  def: CmpSeriesDef,
+  side: 'left' | 'right',
+  axis: CmpAxis,
+  opt: ReadonlyMap<string, CmpOptIn> | null | undefined,
+  tf: IvTf,
+  ntd: ReadonlySet<string>,
+): CmpLine {
+  const n = axis.bars.length;
+  const values = new Float64Array(n).fill(Number.NaN);
+  const seg = new Int32Array(n).fill(-1);
+  const prog = new Uint8Array(n);
+  const o = def.opt;
+  const input = o ? opt?.get(o.port) : undefined;
+  const idx = o ? axis.opt.get(o.port)?.idx : undefined;
+  if (o && input && idx && idx.length === input.bars.length && cmpOptTf(tf) !== null) {
+    const bars = input.bars;
+    const f = def.f;
+    const raw: (number | null)[] = bars.map((b) => (o.v === 'iv' ? optQuoteIv(b) : b[f]));
+    let vals: (number | null)[] = raw;
+    if (def.ma) {
+      const at: number[] = [];
+      const xs: number[] = [];
+      raw.forEach((v, k) => {
+        if (v !== null) {
+          at.push(k);
+          xs.push(v);
+        }
+      });
+      const m = maOf(xs, def.ma);
+      vals = new Array<number | null>(bars.length).fill(null);
+      at.forEach((k, q) => {
+        vals[k] = m[q] ?? null;
+      });
+    }
+    let s = 0;
+    for (const [a, b] of lineSegments(bars, tf, ntd)) {
+      let open = false;
+      for (let k = a; k <= b; k++) {
+        if (raw[k] === null) {
+          if (open) s++;
+          open = false;
+          continue;
+        }
+        const v = vals[k];
+        if (v === null || v === undefined) continue;
+        const i = idx[k] as number;
+        values[i] = v;
+        seg[i] = s;
+        open = true;
+      }
+      if (open) s++;
+    }
+    const last = bars.length - 1;
+    if (input.inProgress && last >= 0) prog[idx[last] as number] = 1;
+  }
+  return { key: def.key, cls: def.cls, side, thin: def.thin, values, seg, prog };
+}
+
+/**
  * HV の日次の並び（値のある日だけを詰めた並び = hvDaily の出力）に MA を掛ける（期間は日数。値の無い取引日で途切れない）。
  * ウォームアップの日は落とす（足に写すと値なし）。確定前（仮の日）の MA の点も確定前
  */
@@ -633,6 +901,7 @@ export function cmpLines(p: CmpLinesInput): CmpLine[] {
     const side = def.unit === axes.right ? 'right' : 'left';
     if (def.kind === 'iv') return barLine(def, side, p.axis, 'iv', p.iv, p.tf, p.nonTradingDays);
     if (def.kind === 'fut') return barLine(def, side, p.axis, 'fut', p.fut, p.tf, p.nonTradingDays);
+    if (def.kind === 'opt') return optLine(def, side, p.axis, p.opt, p.tf, p.nonTradingDays);
     const values = new Float64Array(n).fill(Number.NaN);
     const seg = new Int32Array(n).fill(-1);
     const prog = new Uint8Array(n);
@@ -895,8 +1164,8 @@ export function cmpChartModel(p: CmpChartInput): CmpChartModel {
   const unitTags =
     yl && yr
       ? [
-          { x: range[0] - 5, y: 11, text: yl.unit, side: 'left' as const },
-          { x: range[1] + 5, y: 11, text: yr.unit, side: 'right' as const },
+          { x: range[0] - 5, y: 11, text: cmpUnitTag(yl.unit), side: 'left' as const },
+          { x: range[1] + 5, y: 11, text: cmpUnitTag(yr.unit), side: 'right' as const },
         ]
       : [];
   return {
@@ -999,7 +1268,7 @@ export interface CmpReadout {
   progress: boolean;
 }
 
-const NO_PENDING: ReadonlySet<CmpKind> = new Set();
+const NO_PENDING: ReadonlySet<string> = new Set();
 /**
  * 読み取りの行で、まだ読めていない系列の値の所に出す字。行は 1 行・高さ固定で 360px に「読み込み中…」が 2 つ入らないので
  * 短い「…」にし、全文はホバー（title = CMP_PENDING_TITLE）。描画域の右上にも「更新中…」が出る（cmpStatus の busy）
@@ -1009,8 +1278,8 @@ export const CMP_PENDING_TITLE = '読み込み中';
 
 /**
  * 読み取りの 1 行（カーソルの足、無ければ最新の足。系列ごとの値は defs の順・値なしは —）。pending = 口がまだ何も読めずに
- * 読み中の系列の種類（IV と先物の片方が先に読めたとき・HV の日次が読み中のとき、その系列の値の所を「読み込み中…」に。
- * #439 レビュー N8）
+ * 読み中の系列の種類か系列のキー（IV と先物の片方が先に読めたとき・HV の日次が読み中のとき・銘柄の口が読み中（待ちを含む）の
+ * とき、その系列の値の所を「読み込み中…」に。#439 レビュー N8・#441）
  */
 export function cmpReadout(
   axis: CmpAxis,
@@ -1018,7 +1287,7 @@ export function cmpReadout(
   defs: readonly CmpSeriesDef[],
   lines: readonly CmpLine[],
   cursor: number | null,
-  pending: ReadonlySet<CmpKind> = NO_PENDING,
+  pending: ReadonlySet<string> = NO_PENDING,
 ): CmpReadout {
   const n = axis.bars.length;
   const i = cursor === null ? n - 1 : Math.min(Math.max(Math.round(cursor), 0), n - 1);
@@ -1027,7 +1296,7 @@ export function cmpReadout(
   const items = defs.map((d) => {
     const l = lineOf(d.key);
     const v = b && l ? (l.values[i] as number) : Number.NaN;
-    const wait = pending.has(d.kind);
+    const wait = pending.has(d.kind) || pending.has(d.key);
     return {
       key: d.key,
       name: d.name,
@@ -1069,15 +1338,31 @@ export interface CmpStatusView {
   leftFailed: boolean;
   /** 読み中のバッジ（足があるとき） */
   busy: 'left' | 'right' | null;
+  /**
+   * 足の注記（#441。銘柄を選んでいて足が銘柄の対象外のとき CMP_OPT_TF_NOTE。kind が empty なら中央、ほかは右上の札。
+   * 右上は 失敗の札 > 読み中のバッジ > 注記）
+   */
+  note?: string;
 }
+
+/** 銘柄を選んでいて足が対象外のときの注記（#441） */
+export const CMP_OPT_TF_NOTE = '銘柄は 1 時間・日・週足だけ';
 
 /**
  * 読み込みの状態: 横軸の足の口（axis）がどれも読めていなければ、足の口のどれかが読み中（か、どれも失敗していない）→ loading、
  * 足の口が全部失敗 → failed（全部を読み直す）。HV の日次だけ読めていても描けないので同じ（#439 レビュー B1）。足の口が読めて
- * いれば、横軸の足が 0 本 → empty、ほかは ready（読めないまま失敗した口と左以外の失敗の口の名前を failedNames に）
+ * いれば、横軸の足が 0 本 → empty、ほかは ready（読めないまま失敗した口と左以外の失敗の口の名前を failedNames に）。
+ * 横軸の足の口が 1 つも無い（銘柄だけで足が対象外。#441）→ empty。note は足の注記（あれば返す）
  */
-export function cmpStatus(sources: readonly CmpSourceState[], bars: number): CmpStatusView {
+export function cmpStatus(
+  sources: readonly CmpSourceState[],
+  bars: number,
+  note?: string | null,
+): CmpStatusView {
+  const noteOf = note ? { note } : {};
   const axisSrc = sources.filter((s) => s.axis);
+  if (axisSrc.length === 0)
+    return { kind: 'empty', failedNames: [], leftFailed: false, busy: null, ...noteOf };
   const any = axisSrc.some((s) => s.hasData);
   const failedNames = sources
     .filter((s) => s.failed && (!s.hasData || s.failedSide !== 'left'))
@@ -1100,9 +1385,10 @@ export function cmpStatus(sources: readonly CmpSourceState[], bars: number): Cmp
       failedNames: kind === 'failed' ? failedNames : [],
       leftFailed: false,
       busy: null,
+      ...noteOf,
     };
   }
-  return { kind: bars === 0 ? 'empty' : 'ready', failedNames, leftFailed, busy };
+  return { kind: bars === 0 ? 'empty' : 'ready', failedNames, leftFailed, busy, ...noteOf };
 }
 
 /**
@@ -1119,10 +1405,10 @@ export const CMP_HV_AXIS_NAME = 'HV の横軸の足';
 
 /** ⓘ の操作の説明 */
 export const CMP_HINT =
-  'ひな形か [IV] [先物] [HV] で重ねる系列を選ぶ（3 本まで・単位は % と円の 2 種まで） · ⋯（系列の設定）で系列ごとの値（始・高・安・終）・移動平均（SMA / EMA と期間）・同じ種類の 2 本目（設定違いで 2 本まで・細い線） · ドラッグ / 1 本指でパン · ホイール / ピンチで拡大 · ダブルタップ / R で初期表示 · ホバー / タップの十字線で足を読む（交点をドラッグで動かす・ほかの所のタップで消す） · , . で 1 本ずつ';
+  'ひな形か [IV] [先物] [HV] で重ねる系列を選ぶ（3 本まで・単位は %・円・OP 円のうち 2 種まで） · ⋯（系列の設定）で系列ごとの値（始・高・安・終）・移動平均（SMA / EMA と期間）・同じ種類の 2 本目（設定違いで 2 本まで・細い線）・[銘柄を足す]（OP の 1 銘柄の値段か IV。限月・C / P・行使価格を替えられる） · ドラッグ / 1 本指でパン · ホイール / ピンチで拡大 · ダブルタップ / R で初期表示 · ホバー / タップの十字線で足を読む（交点をドラッグで動かす・ほかの所のタップで消す） · , . で 1 本ずつ';
 /** ⓘ のデータの説明 */
 export const CMP_NOTE =
-  'IV = ATM IV（30 日固定・%）、先物 = 先物の足の値（既定は終値。円）、HV(N) = 同じ限月のフォワードの 1 営業日の対数変化の直近 N 本から求めた実現ボラ（年 245 取引日・%。AI の IV の統計と同じ計算）。HV は日次の値（1 日 1 個）を、どの足でもその足の取引日の値で並べる（週足・月足は期間の最後の日）。確定前の日は今の板の先物の値を仮の終値にした値で、薄く描く。祝日取引の日は HV が無い。移動平均の期間は IV・先物が足の本数、HV が日数（値のある日を数える。週足・月足は期間の最後の日の値）で、先頭の期間に満たない所は描かない。縦軸は % が左・円が右。読むのは開いたとき・⟳・左右の端へパンしたときだけ（IV 推移・先物推移とは足・表示範囲が別）';
+  'IV = ATM IV（30 日固定・%）、先物 = 先物の足の値（既定は終値。円）、HV(N) = 同じ限月のフォワードの 1 営業日の対数変化の直近 N 本から求めた実現ボラ（年 245 取引日・%。AI の IV の統計と同じ計算）。HV は日次の値（1 日 1 個）を、どの足でもその足の取引日の値で並べる（週足・月足は期間の最後の日）。確定前の日は今の板の先物の値を仮の終値にした値で、薄く描く。祝日取引の日は HV が無い。移動平均の期間は IV・先物が足の本数、HV が日数（値のある日を数える。週足・月足は期間の最後の日の値）で、先頭の期間に満たない所は描かない。銘柄 = 気配の中値（1 枚あたりの円。OP 円の軸）か気配の IV（%）。1 時間・日・週足だけ。気配の無い足は描かない。銘柄の一生を 1 回で読み、右端は 1〜2 時間遅れ。縦軸は単位ごと（% → 円 → OP 円の順に左・右）。読むのは開いたとき・⟳・左右の端へパンしたとき・銘柄を替えたときだけ（IV 推移・先物推移とは足・表示範囲が別）';
 /** 描画域の名前（role="application"） */
 export const CMP_PLOT_LABEL = '比較のグラフ（矢印でパン・+ − で拡大・, . で足を読む）';
 /** 1〜5 の行き先の枠の名前 */

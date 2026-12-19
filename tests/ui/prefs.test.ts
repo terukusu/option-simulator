@@ -799,3 +799,64 @@ describe('#440 比較の系列の設定（compare の f・ma・p）', () => {
     }
   });
 });
+
+describe('#441 比較の系列の銘柄（compare の kind: opt）', () => {
+  const base = { schema_version: 1, theme: 'dark', capital_yen: 3_000_000 };
+  const read = (compare: unknown) => readPrefs(JSON.stringify({ ...base, compare })).prefs;
+  // 架空の銘柄（取引最終日・行使価格は架空の 2030 年の値）
+  const put = { kind: 'opt', ltd: '2030-12-12', k: 30_000, type: 'put' };
+
+  it('往復: 値段（f・ma・p）・IV（v: iv・ma・p）。終は f を書かない。版は 1 のまま', () => {
+    const v = [
+      { ...put, f: 'l', ma: 'sma', p: 200 },
+      { ...put, v: 'iv', ma: 'ema', p: 20 },
+      { kind: 'hv', n: 60, ma: 'ema', p: 200 },
+    ];
+    const p = read(v);
+    expect(p.compare).toEqual(v);
+    const text = serializePrefs(p);
+    expect(JSON.parse(text).schema_version).toBe(1);
+    expect(JSON.parse(text).compare).toEqual(v);
+    expect(readPrefs(text).prefs.compare).toEqual(v);
+    // 終（f: c）は省く
+    expect(read([{ ...put, f: 'c' }]).compare).toEqual([put]);
+  });
+
+  it('#439 / #440 の形はそのまま読める（銘柄を足しても既存の形を変えない）', () => {
+    const v = [{ kind: 'fut', f: 'h', ma: 'ema', p: 200 }, { kind: 'iv' }];
+    expect(read(v).compare).toEqual(v);
+  });
+
+  it('過去の取引最終日・板に無い行使価格も読める（不正にしない）', () => {
+    const v = [{ kind: 'opt', ltd: '2020-01-09', k: 12_375, type: 'call' }];
+    expect(read(v).compare).toEqual(v);
+  });
+
+  it('不正な銘柄は全体を既定に（ほかのキーは消さない）', () => {
+    const bad: unknown[] = [
+      { ...put, ltd: '2030-02-30' },
+      { ...put, ltd: '2030-2-1' },
+      { ...put, ltd: 20301212 },
+      { ...put, k: 0 },
+      { ...put, k: 30_000.5 },
+      { ...put, k: 10_000_000 },
+      { ...put, k: '30000' },
+      { ...put, type: 'P' },
+      { ...put, v: 'price' },
+      { ...put, v: 'iv', f: 'h' },
+      { ...put, f: 'x' },
+      { ...put, ma: 'sma' },
+      { ...put, ma: 'sma', p: 7 },
+      { kind: 'opt' },
+    ];
+    for (const x of bad) {
+      const p = read([{ kind: 'iv' }, x]);
+      expect(p.compare).toBeUndefined();
+      expect(p.theme).toBe('dark');
+    }
+    // 単位が 3 種（IV + 先物 + 銘柄の値段）は規則違反 = 既定
+    expect(read([{ kind: 'iv' }, { kind: 'fut' }, put]).compare).toBeUndefined();
+    // 同じ設定の重複も既定
+    expect(read([put, put]).compare).toBeUndefined();
+  });
+});
