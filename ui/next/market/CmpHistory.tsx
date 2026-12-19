@@ -20,13 +20,14 @@ import {
   cmpLines,
   cmpNeeds,
   cmpReadout,
+  cmpReadoutDense,
   cmpSetHvN,
   cmpStatus,
   cmpToggle,
   cmpToggleEnabled,
 } from '../../view/compare';
 import { HINT_TERMS } from '../../view/glossary';
-import { HV_WINDOWS, type HvDay, type HvWindow } from '../../view/hvSeries';
+import type { HvDay, HvWindow } from '../../view/hvSeries';
 import { IV_TFS, ivCursorShown } from '../../view/ivHistory';
 import { ivBarsInProgress, ivLoadView } from '../../view/ivLoad';
 import { PanelHead } from '../PanelHead';
@@ -37,14 +38,15 @@ import { Popover } from '../parts/Popover';
 import { Seg } from '../parts/Seg';
 import { TermLinks } from '../parts/TermLinks';
 import { CmpPlot } from './CmpPlot';
+import { CmpSettings, HV_N_OPTIONS } from './CmpSettings';
 
 export interface CmpHistoryProps {
   ctl: CompareCtl;
   /** 選んだ系列（端末の設定の compare。無ければ既定） */
   picks: readonly CmpPick[];
   onPicks: (picks: readonly CmpPick[]) => void;
-  /** HV の日次（hvDaily の結果。読めていなければ null）と日次の読み込みの状態 */
-  hv: readonly HvDay[] | null;
+  /** HV の日次（選んだ N ごとの hvDaily の結果。読めていなければ null）と日次の読み込みの状態 */
+  hv: ReadonlyMap<HvWindow, readonly HvDay[]> | null;
   hvStatus: 'idle' | 'loading' | 'ok' | 'failed';
   onHvRetry: () => void;
   /** 取引カレンダーの is_trading_day = false の日（欠けの判定・HV の足への写像） */
@@ -53,16 +55,10 @@ export interface CmpHistoryProps {
   seg: ComponentChildren;
 }
 
-/** HV の日数の Seg の選択肢 */
-const HV_N_OPTIONS = HV_WINDOWS.map((n) => ({
-  value: String(n) as `${HvWindow}`,
-  text: String(n),
-  label: `HV ${n} 日`,
-}));
-
 /**
  * 比較（#439。docs/ui-redesign.md §4.9）: 見出し行（タイトル・Seg・ⓘ）→ ツールの行（足・最新化 ⟳）→ 系列の行（ひな形・
- * 種類のトグル・HV の日数）→ 読み取りの 1 行（カーソルの足の時刻と系列ごとの値 = 凡例を兼ねる）→ 描画域（CmpPlot）。
+ * 種類のトグル・HV が 1 本のときの日数・右端に [系列の設定]（#440。CmpSettings））→ 読み取りの 1 行（カーソルの足の時刻と
+ * 系列ごとの値 = 凡例を兼ねる）→ 描画域（CmpPlot）。
  * 状態は NextApp の useCompareHistory（パネルを閉じても残る）と端末の設定（選んだ系列）。ここは表示モデルを描くだけ
  */
 function CmpHistoryView(p: CmpHistoryProps) {
@@ -109,6 +105,8 @@ function CmpHistoryView(p: CmpHistoryProps) {
     return out;
   }, [ivV.loading, ivV.entry, futV.loading, futV.entry, p.hv, p.hvStatus]);
   const ro = cmpReadout(axis, tf, defs, lines, shown, pending);
+  // < 520px で値か MA を持つ系列が 2 本以上 → 読み取りは色の見本と値だけ（名前は読み上げ・ホバーに全文。#440）
+  const dense = cmpReadoutDense(defs);
 
   // 読み込みの状態（選んだ口ごと。HV だけのときの IV は横軸の口）
   const sources: (CmpSourceState & { retry: () => void })[] = [];
@@ -197,16 +195,23 @@ function CmpHistoryView(p: CmpHistoryProps) {
             );
           })}
           {hvN !== null && (
-            <Seg
-              label="HV の日数"
-              value={String(hvN) as `${HvWindow}`}
-              options={HV_N_OPTIONS}
-              onChange={(v) => p.onPicks(cmpSetHvN(picks, Number(v) as HvWindow))}
-            />
+            <span class="cmp-hvn">
+              <Seg
+                label="HV の日数"
+                value={String(hvN) as `${HvWindow}`}
+                options={HV_N_OPTIONS}
+                onChange={(v) => {
+                  const next = cmpSetHvN(picks, Number(v) as HvWindow);
+                  if (next !== picks) p.onPicks(next);
+                }}
+              />
+            </span>
           )}
+          <span class="spacer" />
+          <CmpSettings picks={picks} defs={defs} onPicks={p.onPicks} />
         </div>
         <div
-          class={ro.progress ? 'iv-readout cmp-ro progress' : 'iv-readout cmp-ro'}
+          class={`iv-readout cmp-ro${ro.progress ? ' progress' : ''}${dense ? ' dense' : ''}`}
           aria-live="off"
         >
           <span class="time">{ro.time}</span>
@@ -214,9 +219,15 @@ function CmpHistoryView(p: CmpHistoryProps) {
             <span
               key={x.key}
               class={x.pending ? 'v pending' : 'v'}
-              title={x.pending ? CMP_PENDING_TITLE : undefined}
+              title={x.pending ? `${x.name} ${CMP_PENDING_TITLE}` : x.name}
             >
-              <span class={`k ${x.cls}`}>{x.name}</span>
+              {/* 名前: 全文（< 560px は読み上げだけ）と縮めた形（< 560px で見せる。< 520px の dense は見本だけ）。#440 */}
+              <span class={`k ${x.cls}${x.thin ? ' thin' : ''}`}>
+                <span class="nm-full">{x.name}</span>
+                <span class="nm-short" aria-hidden="true">
+                  {x.short}
+                </span>
+              </span>
               {x.text}
             </span>
           ))}

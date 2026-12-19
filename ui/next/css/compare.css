@@ -1,10 +1,14 @@
 /*
  * 比較（#439。docs/ui-redesign.md §4.9）。部品は ui/next/market/CmpHistory.tsx・CmpPlot.tsx。ツールの行・読み取りの行・
  * 描画域・状態の札は IV 推移と同じクラス（iv.css の .iv-tools・.iv-readout・.iv-wrap・.iv-state・.iv-badge）で、ここは
- * 系列の行・線・色の見本・単位の札・右の縦軸の札だけ。色はトークンだけ（--cmp-iv・--cmp-hv・--cmp-fut）
+ * 系列の行・線・色の見本・単位の札・右の縦軸の札・系列の設定の吹き出し（#440。CmpSettings.tsx）だけ。色はトークンだけ
+ * （--cmp-iv・--cmp-hv・--cmp-fut）
  */
 
-/* ===== 系列の行（ひな形・種類のトグル・HV の日数）。360px に 1 行で入るよう詰める ===== */
+/*
+ * ===== 系列の行（ひな形・種類のトグル・HV が 1 本のときの日数・右端の [系列の設定]）。360px に 1 行で入るよう詰める。
+ * 詰める規則は行の直下の部品だけ（設定の吹き出しの中の Chip・Seg は既定の大きさ） =====
+ */
 .cmp-series {
   display: flex;
   flex: 0 0 auto;
@@ -24,12 +28,53 @@
   background: var(--line-2);
 }
 
-.cmp-series .chip {
+.cmp-series > .chip {
   padding: 0 8px;
 }
 
-.cmp-series .seg > button {
+.cmp-series > .cmp-hvn {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.cmp-series > .cmp-hvn > .seg > button {
   padding: 0 6px;
+}
+
+/*
+ * [系列の設定]（⋯）のボタンの幅。吹き出しの横の揃え（下の .popover.cmp-set.fit の translate）が同じ変数を引く = ボタンの
+ * 大きさを変えても揃えがずれない（parts.css の .btn.icon.sm の 26px をここで上書きして固定する）
+ */
+.cmp-series {
+  --cmp-set-btn-w: 26px;
+}
+
+.cmp-series > .pop-wrap > .btn.cmp-set-btn {
+  width: var(--cmp-set-btn-w);
+}
+
+.cmp-series > .spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/*
+ * 400〜519px（PC 1440px の市場の列 ≈ 431px など）: #440 で右端に [系列の設定] が増えた分、間隔とチップ・Seg のボタンの左右を
+ * 少し詰める（文字の大きさはそのまま）
+ */
+@container (min-width: 400px) and (max-width: 519.98px) {
+  .cmp-series {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  .cmp-series > .chip {
+    padding: 0 6px;
+  }
+
+  .cmp-series > .cmp-hvn > .seg > button {
+    padding: 0 4px;
+  }
 }
 
 /* < 400px（スマホ・タブレットの IV のパネル。768px のタブレットの枠は 333px 前後で最も狭い）: 間隔・左右を詰めて 11px */
@@ -39,24 +84,38 @@
     padding-inline: 4px;
   }
 
-  .cmp-series .chip {
+  .cmp-series > .chip {
     padding: 0 5px;
     font-size: var(--fs-sm);
   }
 
-  .cmp-series .seg {
+  .cmp-series > .cmp-hvn > .seg {
     gap: 1px;
     padding: 1px;
   }
 
-  .cmp-series .seg > button {
+  .cmp-series > .cmp-hvn > .seg > button {
     padding: 0 2px;
     font-size: var(--fs-sm);
   }
 }
 
-/* ===== 読み取りの行の色の見本（凡例を兼ねる。名前は文字の色、線の色は名前の左の短い見本だけ = EMA の行と同じ） ===== */
-.cmp-ro .k::before {
+/*
+ * < 350px（タブレット 768px の IV のパネル ≈ 325〜333px）: HV が 1 本のときの HV の日数の Seg を行から外す（右端の [系列の設定] が
+ * 入らないため。日数は設定の中で選べる。#440）。スマホ 360px・PC 1200px の市場の列（≈ 360px）は行に残る
+ */
+@container (max-width: 349.98px) {
+  .cmp-series > .cmp-hvn {
+    display: none;
+  }
+}
+
+/*
+ * ===== 読み取りの行の色の見本（凡例を兼ねる。名前は文字の色、線の色は名前の左の短い見本だけ = EMA の行と同じ）。設定の
+ * 吹き出しのブロックの名前も同じ見本。同じ種類の 2 本目は線と同じく細い（1px。#440） =====
+ */
+.cmp-ro .k::before,
+.cmp-set .k::before {
   display: inline-block;
   width: 10px;
   height: 0;
@@ -66,16 +125,24 @@
   content: "";
 }
 
-.cmp-ro .k.iv::before {
+.cmp-ro .k.iv::before,
+.cmp-set .k.iv::before {
   border-color: var(--cmp-iv);
 }
 
-.cmp-ro .k.hv::before {
+.cmp-ro .k.hv::before,
+.cmp-set .k.hv::before {
   border-color: var(--cmp-hv);
 }
 
-.cmp-ro .k.fut::before {
+.cmp-ro .k.fut::before,
+.cmp-set .k.fut::before {
   border-color: var(--cmp-fut);
+}
+
+.cmp-ro .k.thin::before,
+.cmp-set .k.thin::before {
+  border-top-width: 1px;
 }
 
 /* まだ読めていない系列の値（「読み込み中…」。描画域の読み中と同じ弱い字。レビュー N8） */
@@ -84,11 +151,53 @@
   font-family: var(--font);
 }
 
-/* ===== 線（3 本とも同じ太さ。見分けは色と読み取りの名前）。確定前は IV 推移の線と同じく薄い破線 ===== */
+/* 読み上げだけの名前（< 560px の狭い段の全文）を行の中に留める（行の外 = 画面のはみ出しにしない） */
+.cmp-ro {
+  position: relative;
+}
+
+/* 名前: 既定は全文（.nm-full）。縮めた形（.nm-short）は < 560px だけ */
+.cmp-ro .k > .nm-short {
+  display: none;
+}
+
+/*
+ * < 560px: 名前は縮めた形（MA を S20 / E20 に。全文は読み上げとホバー。最も混む組の全文は ≈ 543px）。< 520px で値か MA を持つ
+ * 系列が 2 本以上（.dense）は色の見本と値だけ（PC 1440px の市場の列 ≈ 431px でも縮めた形で「確定前」まで入らない。#440）
+ */
+@container (max-width: 559.98px) {
+  .cmp-ro .k > .nm-full {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .cmp-ro .k > .nm-short {
+    display: inline;
+  }
+}
+
+@container (max-width: 519.98px) {
+  .cmp-ro.dense .k > .nm-short {
+    display: none;
+  }
+}
+
+/*
+ * ===== 線（見分けは色と読み取りの名前。同じ種類の 2 本目は細い = 1px。#440。破線は確定前の意味なので使わない）。確定前は
+ * IV 推移の線と同じく薄い破線 =====
+ */
 .cmp-wrap .cmp-line {
   fill: none;
   stroke-linejoin: round;
   stroke-width: 1.75;
+}
+
+.cmp-wrap .cmp-line.thin {
+  stroke-width: 1;
 }
 
 .cmp-wrap .cmp-line.progress {
@@ -137,4 +246,73 @@
 
 .cmp-wrap .ax .cmp-unit.right {
   text-anchor: start;
+}
+
+/*
+ * ===== 系列の設定の吹き出し（#440。CmpSettings.tsx）: 系列ごとの 1 ブロック。Popover の fit（固定の位置。overflow: hidden の
+ * 祖先に切られない）で開き、横は Popover の既定の fit（窓の中央）を下の規則で上書きしてボタンの右端に揃える。高さは窓まで、中だけ
+ * スクロール =====
+ */
+.popover.cmp-set {
+  width: min(320px, calc(100vw - 16px));
+  max-width: none;
+  max-height: calc(100dvh - 16px);
+  padding: 2px var(--sp-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+}
+
+/*
+ * 横はボタンの右端に揃える（窓の中央ではなく）: 固定の位置の横の静的な位置は .pop-wrap の左端 = ボタンの左端なので、自分の幅から
+ * ボタンの幅（--cmp-set-btn-w。系列の行で定義し吹き出しが継ぐ）を引いた分だけ左へ。ボタンは系列の行の右端（.spacer の後ろ）で、行は 333px 以上（最も
+ * 狭いタブレット 768px の IV のパネル）なので、幅 320px の吹き出しは窓の左端の内側に入る（ui:check --compare の「箱が窓の中」）
+ */
+.popover.cmp-set.fit {
+  right: auto;
+  left: auto;
+  margin-inline: 0;
+  translate: calc(var(--cmp-set-btn-w) - 100%) calc(100% + var(--sp-1));
+}
+
+.popover.cmp-set.fit.above {
+  translate: calc(var(--cmp-set-btn-w) - 100%) calc(-100% - var(--sp-1));
+}
+
+.cmp-set-blk {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--sp-2) 0;
+}
+
+.cmp-set-blk + .cmp-set-blk {
+  border-top: 1px solid var(--line);
+}
+
+.cmp-set-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cmp-set-row > .spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cmp-set-row.head > .k {
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+
+.popover.cmp-set .seg > button {
+  padding: 0 7px;
+}
+
+/* 期間の 8 つは 1 行に入るよう詰める（ボタンの幅の床 24px は parts.css の min-width のまま） */
+.popover.cmp-set .period .seg > button {
+  padding: 0 3px;
 }

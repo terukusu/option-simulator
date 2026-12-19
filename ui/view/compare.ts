@@ -3,7 +3,9 @@
  * 1〜3 本を選んで線で重ねる。
  *
  * - 系列の定義（CmpSeriesDef）は判別共用体 + 単位の文字列。本数の上限（3）と単位の規則（2 種まで）は種類によらない
- *   cmpCanAdd で判定する（#440 の OHLC・MA、#441 の銘柄は定義を足すだけ）。#439 は各種類 1 本まで
+ *   cmpCanAdd で判定する（#441 の銘柄は定義を足すだけ）。同じ種類は設定違いで 2 本まで（#440。2 本目は細い線）
+ * - 系列ごとに足の値（始・高・安・終。HV は持たない）と移動平均（なし / SMA / EMA と期間。model/technicals.ts の sma / ema を
+ *   その系列自身の足の並び（HV は値のある日を詰めた日次の並び）に掛ける。#440）。MA を選ぶと元の線の代わりに MA を描く
  * - 横軸は index で、選んだ足の系列（IV・先物）の足の時刻 t の和集合（cmpAxis。同じ足なら t が揃う）。HV だけのときは IV の
  *   足を横軸に使う（IV の線は描かない）。片方にしか無い足では無い系列は値なし（NaN）で、線はその足を飛ばしてつなぐ。線を
  *   切るのは各系列の自分の足での既存の欠けの規則（ui/view/ivHistory.ts の lineSegments）と、HV の値の無い取引日
@@ -12,6 +14,7 @@
  * - 色は持たない（CSS のクラス名だけ。トークンは --cmp-iv・--cmp-fut・--cmp-hv）
  */
 
+import { ema, sma } from '../../model/technicals';
 import type { Domain } from '../chart/scale';
 import { linear, niceTicks, padDomain } from '../chart/scale';
 import { DASH, fmtNum } from './format';
@@ -37,25 +40,72 @@ import {
 } from './ivHistory';
 
 export type CmpKind = 'iv' | 'fut' | 'hv';
-/** 保存・選択の単位（端末の設定の compare の要素） */
-export type CmpPick = { kind: 'iv' } | { kind: 'fut' } | { kind: 'hv'; n: HvWindow };
+
+/** 足の値（始・高・安・終。#440。HV は日次の 1 個の値なので持たない） */
+export type CmpField = 'o' | 'h' | 'l' | 'c';
+export const CMP_FIELDS: readonly CmpField[] = ['o', 'h', 'l', 'c'];
+/** 値の短い名前（名前に付ける字。終は付けない） */
+export const CMP_FIELD_TEXT: Readonly<Record<CmpField, string>> = {
+  o: '始',
+  h: '高',
+  l: '安',
+  c: '終',
+};
+/** 移動平均の種類（#440。計算は model/technicals.ts の sma / ema） */
+export type CmpMaKind = 'sma' | 'ema';
+export const CMP_MA_KINDS: readonly CmpMaKind[] = ['sma', 'ema'];
+/** 移動平均の期間の候補（足の本数。HV は日数。自由入力はしない = 保存の検証を候補の集合で閉じる） */
+export const CMP_MA_PERIODS = [5, 10, 20, 25, 50, 75, 100, 200] as const;
+export type CmpMaPeriod = (typeof CMP_MA_PERIODS)[number];
+/** SMA / EMA に切り替えたときの既定の期間 */
+export const CMP_MA_DEFAULT_PERIOD: CmpMaPeriod = 20;
+
+/** 足の値の部品（終は持たない = 省く。正規形は f: 'c' を持たない）。#441 の銘柄の系列も同じ部品を付ける */
+export interface CmpFieldPart {
+  f?: 'o' | 'h' | 'l';
+}
+/** 移動平均の部品（ma と p は両方あるか両方無いか） */
+export interface CmpMaPart {
+  ma?: CmpMaKind;
+  p?: CmpMaPeriod;
+}
+
+/**
+ * 保存・選択の単位（端末の設定の compare の要素）。#439 の形（{ kind: 'iv' } など）は既定の設定（終・MA なし）の系列で、
+ * #440 で省略可能な f・ma・p を足した（版は 1 のまま）
+ */
+export type CmpPick =
+  | ({ kind: 'iv' } & CmpFieldPart & CmpMaPart)
+  | ({ kind: 'fut' } & CmpFieldPart & CmpMaPart)
+  | ({ kind: 'hv'; n: HvWindow } & CmpMaPart);
 
 /** 解決した系列の定義（unit は単位の文字列。cls は CSS のクラス = 色のトークン。key は線・読み取りのキー） */
 export interface CmpSeriesDef {
   kind: CmpKind;
+  /** 設定ごとに一意（例 iv・fut:h:ema20・hv60・hv60:ema5） */
   key: string;
   unit: string;
-  /** 読み取りの名前（凡例を兼ねる） */
+  /** 読み取りの名前（凡例を兼ねる。例 IV・IV 高・先物 EMA20・HV60 EMA5） */
   name: string;
+  /** 狭い枠（< 560px）の名前（MA を S20 / E20 に縮める） */
+  short: string;
   cls: string;
   /** HV の本数（HV だけ） */
   n?: HvWindow;
+  /** 足の値（HV は 'c' = 日次の値そのまま） */
+  f: CmpField;
+  /** 移動平均（無ければ null） */
+  ma: { kind: CmpMaKind; p: CmpMaPeriod } | null;
+  /** defs の順で同じ種類の 2 本目（線を細く = 1px） */
+  thin: boolean;
 }
 
 /** 重ねる本数の上限 */
 export const CMP_MAX_SERIES = 3;
 /** 単位の種類の上限（左右の 2 軸） */
 export const CMP_MAX_UNITS = 2;
+/** 同じ種類の本数の上限（設定違いで 2 本まで。3 本目は同じ色が 3 本になる） */
+export const CMP_MAX_SAME_KIND = 2;
 
 /** 単位ごとの目盛りの列の幅（px）と値の書式（% = IV 推移と同じ小数 2 桁、円 = 先物推移と同じ整数・桁区切り） */
 export const CMP_UNITS: Readonly<
@@ -107,15 +157,75 @@ export const CMP_KINDS: readonly { kind: CmpKind; text: string; label: string }[
   { kind: 'hv', text: 'HV', label: 'HV（実現ボラ）を重ねる' },
 ];
 
-/** 選んだ系列の定義 */
-export function cmpDef(p: CmpPick): CmpSeriesDef {
-  if (p.kind === 'iv') return { kind: 'iv', key: 'iv', unit: '%', name: 'IV', cls: 'iv' };
-  if (p.kind === 'fut') return { kind: 'fut', key: 'fut', unit: '円', name: '先物', cls: 'fut' };
-  return { kind: 'hv', key: 'hv', unit: '%', name: `HV${p.n}`, cls: 'hv', n: p.n };
+/** 設定をそろえた形（内部用。pick ⇔ spec） */
+interface CmpSpec {
+  kind: CmpKind;
+  n: HvWindow;
+  f: CmpField;
+  ma: CmpMaKind | null;
+  p: CmpMaPeriod;
+}
+
+function specOf(p: CmpPick): CmpSpec {
+  return {
+    kind: p.kind,
+    n: p.kind === 'hv' ? p.n : HV_DEFAULT_WINDOW,
+    f: p.kind === 'hv' ? 'c' : (p.f ?? 'c'),
+    ma: p.ma ?? null,
+    p: p.p ?? CMP_MA_DEFAULT_PERIOD,
+  };
+}
+
+/** 正規形の pick（終・MA なしのキーを作らない = #439 の形のまま書き戻る） */
+function pickOf(s: CmpSpec): CmpPick {
+  const ma: CmpMaPart = s.ma ? { ma: s.ma, p: s.p } : {};
+  if (s.kind === 'hv') return { kind: 'hv', n: s.n, ...ma };
+  const f: CmpFieldPart = s.f === 'c' ? {} : { f: s.f };
+  return { kind: s.kind, ...f, ...ma };
+}
+
+const KIND_NAME = { iv: 'IV', fut: '先物' } as const;
+
+/** 線・読み取りのキー（設定ごとに一意。例 iv・fut:h:ema20・hv60・hv60:ema5） */
+export function cmpPickKey(p: CmpPick): string {
+  const base = p.kind === 'hv' ? `hv${p.n}` : p.kind;
+  const f = p.kind !== 'hv' && p.f ? `:${p.f}` : '';
+  return `${base}${f}${p.ma ? `:${p.ma}${p.p}` : ''}`;
+}
+
+/** 名前（全文と縮めた形。例 先物 安 SMA200 / 先物 安 S200） */
+function namesOf(p: CmpPick): { name: string; short: string } {
+  const base = p.kind === 'hv' ? `HV${p.n}` : KIND_NAME[p.kind];
+  const f = p.kind !== 'hv' && p.f ? ` ${CMP_FIELD_TEXT[p.f]}` : '';
+  const ma = p.ma ? ` ${p.ma === 'sma' ? 'SMA' : 'EMA'}${p.p}` : '';
+  const ms = p.ma ? ` ${p.ma === 'sma' ? 'S' : 'E'}${p.p}` : '';
+  return { name: `${base}${f}${ma}`, short: `${base}${f}${ms}` };
+}
+
+/** 選んだ系列の定義（thin = 同じ種類の 2 本目。cmpDefs が数える） */
+export function cmpDef(p: CmpPick, thin = false): CmpSeriesDef {
+  const s = specOf(p);
+  const { name, short } = namesOf(p);
+  const common = {
+    key: cmpPickKey(p),
+    name,
+    short,
+    f: s.f,
+    ma: s.ma ? { kind: s.ma, p: s.p } : null,
+    thin,
+  };
+  if (p.kind === 'iv') return { kind: 'iv', unit: '%', cls: 'iv', ...common };
+  if (p.kind === 'fut') return { kind: 'fut', unit: '円', cls: 'fut', ...common };
+  return { kind: 'hv', unit: '%', cls: 'hv', n: p.n, ...common };
 }
 
 export function cmpDefs(ps: readonly CmpPick[]): CmpSeriesDef[] {
-  return ps.map(cmpDef);
+  const seen = new Set<CmpKind>();
+  return ps.map((p) => {
+    const thin = seen.has(p.kind);
+    seen.add(p.kind);
+    return cmpDef(p, thin);
+  });
 }
 
 /** 単位の種類（出た順） */
@@ -125,29 +235,52 @@ function unitsOf(defs: readonly CmpSeriesDef[]): string[] {
   return out;
 }
 
-/** 系列を足せるか（3 本まで・同じ種類は 1 本・単位は 2 種まで。種類によらない） */
+/**
+ * 系列を足せるか（3 本まで・同じ設定（key）は不可・同じ種類は設定違いで 2 本まで・単位は 2 種まで。種類によらない）
+ */
 export function cmpCanAdd(defs: readonly CmpSeriesDef[], def: CmpSeriesDef): boolean {
   if (defs.length >= CMP_MAX_SERIES) return false;
-  if (defs.some((d) => d.kind === def.kind)) return false;
+  if (defs.some((d) => d.key === def.key)) return false;
+  if (defs.filter((d) => d.kind === def.kind).length >= CMP_MAX_SAME_KIND) return false;
   return unitsOf([...defs, def]).length <= CMP_MAX_UNITS;
 }
 
 const isHvWindow = (v: unknown): v is HvWindow =>
   typeof v === 'number' && (HV_WINDOWS as readonly number[]).includes(v);
+const isField = (v: unknown): v is CmpField =>
+  typeof v === 'string' && (CMP_FIELDS as readonly string[]).includes(v);
+const isMaKind = (v: unknown): v is CmpMaKind =>
+  typeof v === 'string' && (CMP_MA_KINDS as readonly string[]).includes(v);
+const isMaPeriod = (v: unknown): v is CmpMaPeriod =>
+  typeof v === 'number' && (CMP_MA_PERIODS as readonly number[]).includes(v);
 
-/** 1 つの要素が選べる系列か（余分なキーは無視） */
+/**
+ * 1 つの要素が選べる系列か（余分なキーは無視）。f は IV・先物だけ（o / h / l / c。c は省く）、HV に f があれば不正。
+ * ma と p は両方無いか、ma ∈ {sma, ema} かつ p ∈ 候補（片方だけ・null・候補外は不正）。返すのは正規形
+ */
 function readPick(v: unknown): CmpPick | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
-  if (o.kind === 'iv') return { kind: 'iv' };
-  if (o.kind === 'fut') return { kind: 'fut' };
-  if (o.kind === 'hv' && isHvWindow(o.n)) return { kind: 'hv', n: o.n };
-  return null;
+  let ma: CmpMaKind | null = null;
+  let p: CmpMaPeriod = CMP_MA_DEFAULT_PERIOD;
+  if (o.ma !== undefined || o.p !== undefined) {
+    if (!isMaKind(o.ma) || !isMaPeriod(o.p)) return null;
+    ma = o.ma;
+    p = o.p;
+  }
+  if (o.kind === 'hv') {
+    if (!isHvWindow(o.n) || o.f !== undefined) return null;
+    return pickOf({ kind: 'hv', n: o.n, f: 'c', ma, p });
+  }
+  if (o.kind !== 'iv' && o.kind !== 'fut') return null;
+  if (o.f !== undefined && !isField(o.f)) return null;
+  const f: CmpField = o.f === undefined ? 'c' : o.f;
+  return pickOf({ kind: o.kind, n: HV_DEFAULT_WINDOW, f, ma, p });
 }
 
 /**
- * 保存した値を読む（配列・1〜3 本・各要素が妥当・種類の重複なし・単位 2 種まで）。1 つでも不正なら全体を null
- * （部分的に拾わない = 規則に合わない組を作らない）
+ * 保存した値を読む（配列・1〜3 本・各要素が妥当・同じ設定の重複なし・同じ種類 2 本まで・単位 2 種まで）。1 つでも不正なら
+ * 全体を null（部分的に拾わない = 規則に合わない組を作らない）
  */
 export function cmpReadPicks(v: unknown): CmpPick[] | null {
   if (!Array.isArray(v) || v.length === 0 || v.length > CMP_MAX_SERIES) return null;
@@ -169,16 +302,19 @@ export function cmpValidPicks(v: unknown): v is CmpPick[] {
   return cmpReadPicks(v) !== null;
 }
 
-const pickKey = (p: CmpPick) => (p.kind === 'hv' ? `hv${p.n}` : p.kind);
-
-/** 同じ組か（並びも同じ） */
+/** 同じ組か（並びも同じ。設定のキーで比べる） */
 export function sameCmpPicks(a: readonly CmpPick[], b: readonly CmpPick[]): boolean {
-  return a.length === b.length && a.every((p, i) => pickKey(p) === pickKey(b[i] as CmpPick));
+  return a.length === b.length && a.every((p, i) => cmpPickKey(p) === cmpPickKey(b[i] as CmpPick));
+}
+
+/** 末尾に足せる組か（足せれば足した組、足せなければ同じ参照） */
+function addIfCan(ps: readonly CmpPick[], pick: CmpPick): readonly CmpPick[] | null {
+  return cmpCanAdd(cmpDefs(ps), cmpDef(pick)) ? [...ps, pick] : null;
 }
 
 /**
- * 種類のトグル: 入っていれば外す（最後の 1 本は外せない = 同じ参照）、無ければ末尾に足す（足せない組なら同じ参照）。
- * HV を足すときの n は引数（無ければ既定 20）
+ * 種類のトグル: その種類が 1 本以上あれば全部外す（残りが 0 本になるなら同じ参照）、無ければ既定の設定（終・MA なし）で
+ * 末尾に 1 本足す（足せない組なら同じ参照）。HV を足すときの n は引数（無ければ既定 20）
  */
 export function cmpToggle(
   ps: readonly CmpPick[],
@@ -186,29 +322,136 @@ export function cmpToggle(
   n: HvWindow = HV_DEFAULT_WINDOW,
 ): readonly CmpPick[] {
   if (ps.some((p) => p.kind === kind)) {
-    return ps.length <= 1 ? ps : ps.filter((p) => p.kind !== kind);
+    const rest = ps.filter((p) => p.kind !== kind);
+    return rest.length === 0 ? ps : rest;
   }
   const pick: CmpPick = kind === 'hv' ? { kind, n } : { kind };
-  return cmpCanAdd(cmpDefs(ps), cmpDef(pick)) ? [...ps, pick] : ps;
+  return addIfCan(ps, pick) ?? ps;
 }
 
-/** トグルが押せるか（外す: 2 本以上のとき、足す: cmpCanAdd） */
+/** トグルが押せるか（外す: ほかの種類が残るとき、足す: cmpCanAdd） */
 export function cmpToggleEnabled(ps: readonly CmpPick[], kind: CmpKind): boolean {
   return cmpToggle(ps, kind) !== ps;
 }
 
-/** HV の本数だけを替える（HV が無い・同じ n なら同じ参照） */
-export function cmpSetHvN(ps: readonly CmpPick[], n: HvWindow): readonly CmpPick[] {
-  const i = ps.findIndex((p) => p.kind === 'hv');
+/** [もう 1 本] で HV の N を試す順（元と違う最初の N） */
+const HV_SIBLING_ORDER: readonly HvWindow[] = [60, 20, 10, 5];
+/** [もう 1 本] で IV・先物の MA を試す順（同じ値で、なし → EMA20 → SMA20 のうちまだ無い最初の組） */
+const MA_SIBLING_ORDER: readonly (CmpMaKind | null)[] = [null, 'ema', 'sma'];
+
+/**
+ * [もう 1 本]（i 番目の系列と同じ種類の 2 本目を末尾に足す）。IV・先物は同じ値（f）で MA を なし → EMA20 → SMA20 の順に、
+ * HV は N を 60 → 20 → 10 → 5 の順に元と違う最初の N（MA なし）で、cmpCanAdd を通る最初の候補。無ければ同じ参照
+ */
+export function cmpAddSibling(ps: readonly CmpPick[], i: number): readonly CmpPick[] {
   const cur = ps[i];
-  if (!cur || (cur.kind === 'hv' && cur.n === n)) return ps;
-  return ps.map((p, k) => (k === i ? { kind: 'hv', n } : p));
+  if (!cur) return ps;
+  const s = specOf(cur);
+  const cands: CmpSpec[] =
+    s.kind === 'hv'
+      ? HV_SIBLING_ORDER.filter((n) => n !== s.n).map((n) => ({ ...s, n, ma: null }))
+      : MA_SIBLING_ORDER.map((ma) => ({ ...s, ma, p: CMP_MA_DEFAULT_PERIOD }));
+  for (const c of cands) {
+    const next = addIfCan(ps, pickOf(c));
+    if (next) return next;
+  }
+  return ps;
 }
 
-/** 選んだ HV の本数（HV が無ければ null） */
+/**
+ * 設定のブロックの安定した id（#440 レビュー N1。描画のキー）: 前の組 prev と id の並び prevIds から、次の組 next の id を
+ * 決める。設定が同じ系列（cmpPickKey が同じ）は前の id を継ぎ、残りは本数が同じ（= cmpUpdateAt で 1 本の設定を変えた）なら
+ * 使われなかった前の id を順に継ぐ（ブロックを作り直さない = 押した選択肢のフォーカスを保つ）。本数が変わった（足す・外す）
+ * ときの残りは新しい id（fresh() で作る）。外した系列の id は消える = 残った系列が外したブロックの DOM を継がない
+ */
+export function cmpBlockIds(
+  prev: readonly CmpPick[],
+  prevIds: readonly number[],
+  next: readonly CmpPick[],
+  fresh: () => number,
+): number[] {
+  const free = new Map<string, number>();
+  prev.forEach((q, i) => {
+    const id = prevIds[i];
+    if (id !== undefined) free.set(cmpPickKey(q), id);
+  });
+  const ids = next.map((q) => {
+    const k = cmpPickKey(q);
+    const id = free.get(k);
+    if (id === undefined) return undefined;
+    free.delete(k);
+    return id;
+  });
+  const rest = next.length === prev.length ? [...free.values()] : [];
+  return ids.map((id) => id ?? rest.shift() ?? fresh());
+}
+
+/** [外す]（i 番目を外す。最後の 1 本・範囲外は同じ参照） */
+export function cmpRemoveAt(ps: readonly CmpPick[], i: number): readonly CmpPick[] {
+  if (ps.length <= 1 || !ps[i]) return ps;
+  return ps.filter((_, k) => k !== i);
+}
+
+/** 系列の設定の変更（f = 値、ma = 移動平均（null = なし）、p = 期間、n = HV の日数） */
+export interface CmpPatch {
+  f?: CmpField;
+  ma?: CmpMaKind | null;
+  p?: CmpMaPeriod;
+  n?: HvWindow;
+}
+
+/**
+ * i 番目の系列の設定を替える（正規形: 終は省く・MA なしで期間も消す・MA を付けるとき期間が無ければ 20）。HV の f・IV / 先物の
+ * n・MA なしの p は効かない。元と同じ・ほかの系列と同じ設定になる・範囲外は同じ参照
+ */
+export function cmpUpdateAt(
+  ps: readonly CmpPick[],
+  i: number,
+  patch: CmpPatch,
+): readonly CmpPick[] {
+  const cur = ps[i];
+  if (!cur) return ps;
+  const s = specOf(cur);
+  const next: CmpSpec = { ...s };
+  if (patch.f !== undefined && s.kind !== 'hv') next.f = patch.f;
+  if (patch.n !== undefined && s.kind === 'hv') next.n = patch.n;
+  if (patch.ma !== undefined) next.ma = patch.ma;
+  if (patch.p !== undefined && next.ma) next.p = patch.p;
+  if (!next.ma) next.p = CMP_MA_DEFAULT_PERIOD;
+  const pick = pickOf(next);
+  const key = cmpPickKey(pick);
+  if (key === cmpPickKey(cur)) return ps;
+  if (ps.some((p, k) => k !== i && cmpPickKey(p) === key)) return ps;
+  return ps.map((p, k) => (k === i ? pick : p));
+}
+
+/** 系列の行の HV の日数: HV がちょうど 1 本のとき、その N だけを替える（MA は保つ）。ほかは同じ参照 */
+export function cmpSetHvN(ps: readonly CmpPick[], n: HvWindow): readonly CmpPick[] {
+  const idx = ps.flatMap((p, k) => (p.kind === 'hv' ? [k] : []));
+  if (idx.length !== 1) return ps;
+  return cmpUpdateAt(ps, idx[0] as number, { n });
+}
+
+/** 系列の行に出す HV の日数（HV がちょうど 1 本のときその N、ほかは null） */
 export function cmpHvN(ps: readonly CmpPick[]): HvWindow | null {
-  for (const p of ps) if (p.kind === 'hv') return p.n;
-  return null;
+  const hv = ps.filter((p) => p.kind === 'hv');
+  return hv.length === 1 && hv[0]?.kind === 'hv' ? hv[0].n : null;
+}
+
+/** 選んだ HV の N（重複なし・昇順。日次の HV を N ごとに計算する） */
+export function cmpHvWindows(ps: readonly CmpPick[]): HvWindow[] {
+  const out = new Set<HvWindow>();
+  for (const p of ps) if (p.kind === 'hv') out.add(p.n);
+  return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * 読み取りの行を色の見本と値だけにするか（パネルの幅 < 520px の段。値（終以外）か移動平均を持つ系列が CMP_DENSE_MIN 本以上のとき。
+ * 名前は読み上げ・ホバーに全文）
+ */
+export const CMP_DENSE_MIN = 2;
+export function cmpReadoutDense(defs: readonly CmpSeriesDef[]): boolean {
+  return defs.filter((d) => d.f !== 'c' || d.ma !== null).length >= CMP_DENSE_MIN;
 }
 
 /**
@@ -284,11 +527,15 @@ export function cmpAxis(
   };
 }
 
-/** 線（横軸の index ごと）。values = 値（無い足は NaN）、seg = 区間の番号（−1 = 値なし）、prog = 確定前の点 */
+/**
+ * 線（横軸の index ごと）。values = 値（無い足は NaN）、seg = 区間の番号（−1 = 値なし）、prog = 確定前の点、thin = 同じ種類の
+ * 2 本目（細い線）
+ */
 export interface CmpLine {
   key: string;
   cls: string;
   side: 'left' | 'right';
+  thin: boolean;
   values: Float64Array;
   seg: Int32Array;
   prog: Uint8Array;
@@ -296,7 +543,7 @@ export interface CmpLine {
 
 /** 足の口の入力（表示する足と、右端の足が確定前か = ivBarsInProgress） */
 export interface CmpBarsIn {
-  bars: readonly { t: number; c: number }[];
+  bars: readonly { t: number; o: number; h: number; l: number; c: number }[];
   inProgress: boolean;
 }
 
@@ -306,12 +553,23 @@ export interface CmpLinesInput {
   defs: readonly CmpSeriesDef[];
   iv: CmpBarsIn | null;
   fut: CmpBarsIn | null;
-  /** HV の日次（hvDaily の結果。読めていなければ null） */
-  hv: readonly HvDay[] | null;
+  /** HV の日次（N ごとの hvDaily の結果。読めていなければ null、その N が無ければその線は値なし） */
+  hv: ReadonlyMap<HvWindow, readonly HvDay[]> | null;
   nonTradingDays: ReadonlySet<string>;
 }
 
-/** 足の口の線（自分の足の欠けの区間を横軸に写す） */
+/** 移動平均（model/technicals.ts の sma / ema をそのまま使う。ウォームアップは null） */
+function maOf(
+  values: readonly number[],
+  ma: { kind: CmpMaKind; p: CmpMaPeriod },
+): (number | null)[] {
+  return ma.kind === 'sma' ? sma(values, ma.p) : ema(values, ma.p);
+}
+
+/**
+ * 足の口の線（自分の足の欠けの区間を横軸に写す）。値は足の f（始・高・安・終）、MA があればその系列自身の足の並びの f に
+ * sma / ema を掛けた値（和集合の横軸ではない。期間は足の本数）。ウォームアップの足は値なし
+ */
 function barLine(
   def: CmpSeriesDef,
   side: 'left' | 'right',
@@ -327,20 +585,47 @@ function barLine(
   const prog = new Uint8Array(n);
   const idx = axis.idx[src];
   if (input && idx && idx.length === input.bars.length) {
-    const last = input.bars.length - 1;
-    lineSegments(input.bars, tf, ntd).forEach(([a, b], s) => {
+    const bars = input.bars;
+    const last = bars.length - 1;
+    const f = def.f;
+    const raw = def.ma || f !== 'c' ? bars.map((b) => b[f]) : null;
+    const vals: readonly (number | null)[] | null = raw && def.ma ? maOf(raw, def.ma) : raw;
+    lineSegments(bars, tf, ntd).forEach(([a, b], s) => {
       for (let k = a; k <= b; k++) {
+        const v = vals ? vals[k] : (bars[k] as { c: number }).c;
+        if (v === null || v === undefined) continue;
         const i = idx[k] as number;
-        values[i] = (input.bars[k] as { c: number }).c;
+        values[i] = v;
         seg[i] = s;
       }
     });
     if (input.inProgress && last >= 0) prog[idx[last] as number] = 1;
   }
-  return { key: def.key, cls: def.cls, side, values, seg, prog };
+  return { key: def.key, cls: def.cls, side, thin: def.thin, values, seg, prog };
 }
 
-/** 系列ごとの線（defs の順。横軸に使うだけの IV = HV だけのときは線を作らない）。O(n × 系列) */
+/**
+ * HV の日次の並び（値のある日だけを詰めた並び = hvDaily の出力）に MA を掛ける（期間は日数。値の無い取引日で途切れない）。
+ * ウォームアップの日は落とす（足に写すと値なし）。確定前（仮の日）の MA の点も確定前
+ */
+function hvMaSeries(series: readonly HvDay[], ma: CmpSeriesDef['ma']): readonly HvDay[] {
+  if (!ma) return series;
+  const m = maOf(
+    series.map((x) => x.hv),
+    ma,
+  );
+  const out: HvDay[] = [];
+  series.forEach((x, i) => {
+    const v = m[i];
+    if (v !== null && v !== undefined) out.push({ d: x.d, hv: v, provisional: x.provisional });
+  });
+  return out;
+}
+
+/**
+ * 系列ごとの線（defs の順。横軸に使うだけの IV = HV だけのときは線を作らない）。O(n × 系列)。MA はここだけで計算する
+ * （呼ぶのは足・定義・日次が変わったときだけ = パン・カーソルでは走らない）
+ */
 export function cmpLines(p: CmpLinesInput): CmpLine[] {
   const axes = cmpAxes(p.defs);
   const n = p.axis.bars.length;
@@ -351,8 +636,9 @@ export function cmpLines(p: CmpLinesInput): CmpLine[] {
     const values = new Float64Array(n).fill(Number.NaN);
     const seg = new Int32Array(n).fill(-1);
     const prog = new Uint8Array(n);
-    if (p.hv) {
-      const hv = hvForBars(p.hv, p.axis.bars, p.tf, p.nonTradingDays);
+    const series = def.n !== undefined ? p.hv?.get(def.n) : undefined;
+    if (series) {
+      const hv = hvForBars(hvMaSeries(series, def.ma), p.axis.bars, p.tf, p.nonTradingDays);
       let s = 0;
       let open = false;
       hv.forEach((x, i) => {
@@ -367,7 +653,7 @@ export function cmpLines(p: CmpLinesInput): CmpLine[] {
         if (x.provisional) prog[i] = 1;
       });
     }
-    return { key: def.key, cls: def.cls, side, values, seg, prog };
+    return { key: def.key, cls: def.cls, side, thin: def.thin, values, seg, prog };
   });
 }
 
@@ -443,7 +729,14 @@ export interface CmpChartModel {
   top: number;
   y: { left: CmpYAxis | null; right: CmpYAxis | null };
   /** 線の path（入力の lines の順。d = 確定、progress = 確定前の点へ入る線分、dots = 1 点だけの区間） */
-  paths: { key: string; cls: string; d: string; progress: string; dots: string }[];
+  paths: {
+    key: string;
+    cls: string;
+    thin: boolean;
+    d: string;
+    progress: string;
+    dots: string;
+  }[];
   xTicks: IvTick[];
   /** 2 軸のときの単位の札（左の列の右端・右の列の左端。無ければ空） */
   unitTags: { x: number; y: number; text: string; side: 'left' | 'right' }[];
@@ -593,7 +886,7 @@ export function cmpChartModel(p: CmpChartInput): CmpChartModel {
       prevPt = pt;
     }
     flush();
-    return { key: l.key, cls: l.cls, d, progress, dots };
+    return { key: l.key, cls: l.cls, thin: l.thin, d, progress, dots };
   });
   const xTicks = ivXTicks(axis.bars, p.tf, i0, i1, sx, range[1] - range[0]).map((t) => ({
     ...t,
@@ -691,7 +984,17 @@ export function cmpCrosshair(p: CmpCrosshairInput): CmpCrosshair | null {
 export interface CmpReadout {
   time: string;
   /** pending = その系列の口がまだ何も読めずに読み中（値の所に CMP_PENDING_TEXT。#439 レビュー N8） */
-  items: { key: string; name: string; cls: string; text: string; pending: boolean }[];
+  items: {
+    key: string;
+    name: string;
+    /** 狭い枠の名前 */
+    short: string;
+    cls: string;
+    /** 同じ種類の 2 本目（見本を細く） */
+    thin: boolean;
+    text: string;
+    pending: boolean;
+  }[];
   /** その足のどれかの線が確定前 */
   progress: boolean;
 }
@@ -728,7 +1031,9 @@ export function cmpReadout(
     return {
       key: d.key,
       name: d.name,
+      short: d.short,
       cls: d.cls,
+      thin: d.thin,
       text: wait ? CMP_PENDING_TEXT : Number.isNaN(v) ? DASH : unitOf(d.unit).fmt(v),
       pending: wait,
     };
@@ -814,10 +1119,10 @@ export const CMP_HV_AXIS_NAME = 'HV の横軸の足';
 
 /** ⓘ の操作の説明 */
 export const CMP_HINT =
-  'ひな形か [IV] [先物] [HV] で重ねる系列を選ぶ（3 本まで・単位は % と円の 2 種まで） · ドラッグ / 1 本指でパン · ホイール / ピンチで拡大 · ダブルタップ / R で初期表示 · ホバー / タップの十字線で足を読む（交点をドラッグで動かす・ほかの所のタップで消す） · , . で 1 本ずつ';
+  'ひな形か [IV] [先物] [HV] で重ねる系列を選ぶ（3 本まで・単位は % と円の 2 種まで） · ⋯（系列の設定）で系列ごとの値（始・高・安・終）・移動平均（SMA / EMA と期間）・同じ種類の 2 本目（設定違いで 2 本まで・細い線） · ドラッグ / 1 本指でパン · ホイール / ピンチで拡大 · ダブルタップ / R で初期表示 · ホバー / タップの十字線で足を読む（交点をドラッグで動かす・ほかの所のタップで消す） · , . で 1 本ずつ';
 /** ⓘ のデータの説明 */
 export const CMP_NOTE =
-  'IV = ATM IV（30 日固定・%）、先物 = 先物の終値（円）、HV(N) = 同じ限月のフォワードの 1 営業日の対数変化の直近 N 本から求めた実現ボラ（年 245 取引日・%。AI の IV の統計と同じ計算）。HV は日次の値（1 日 1 個）を、どの足でもその足の取引日の値で並べる（週足・月足は期間の最後の日）。確定前の日は今の板の先物の値を仮の終値にした値で、薄く描く。祝日取引の日は HV が無い。縦軸は % が左・円が右。読むのは開いたとき・⟳・左右の端へパンしたときだけ（IV 推移・先物推移とは足・表示範囲が別）';
+  'IV = ATM IV（30 日固定・%）、先物 = 先物の足の値（既定は終値。円）、HV(N) = 同じ限月のフォワードの 1 営業日の対数変化の直近 N 本から求めた実現ボラ（年 245 取引日・%。AI の IV の統計と同じ計算）。HV は日次の値（1 日 1 個）を、どの足でもその足の取引日の値で並べる（週足・月足は期間の最後の日）。確定前の日は今の板の先物の値を仮の終値にした値で、薄く描く。祝日取引の日は HV が無い。移動平均の期間は IV・先物が足の本数、HV が日数（値のある日を数える。週足・月足は期間の最後の日の値）で、先頭の期間に満たない所は描かない。縦軸は % が左・円が右。読むのは開いたとき・⟳・左右の端へパンしたときだけ（IV 推移・先物推移とは足・表示範囲が別）';
 /** 描画域の名前（role="application"） */
 export const CMP_PLOT_LABEL = '比較のグラフ（矢印でパン・+ − で拡大・, . で足を読む）';
 /** 1〜5 の行き先の枠の名前 */

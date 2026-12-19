@@ -40,12 +40,12 @@ import {
 import { BOARD_PICK_LAYER, OPT_CHART_LAYER } from '../view/backStack';
 import { marketAddPlan, marketAddToast } from '../view/boardPanel';
 import { closedTabText, restoreTabError, type ShareResult, shareResultView } from '../view/boxTabs';
-import { CMP_DEFAULT_PICKS, cmpHvN, cmpNeeds } from '../view/compare';
+import { CMP_DEFAULT_PICKS, cmpHvWindows, cmpNeeds } from '../view/compare';
 import { fmtNum } from '../view/format';
 import { futNowValue } from '../view/futHistory';
 import { keptBoardNote } from '../view/header';
 import { otherHeldCount } from '../view/holdings';
-import { hvDaily, hvProvisionalInput } from '../view/hvSeries';
+import { type HvDay, type HvWindow, hvDaily, hvProvisionalInput } from '../view/hvSeries';
 import { type IndKind, toggleInd } from '../view/indicators';
 import { ivNowValue, ivSourceNote } from '../view/ivHistory';
 import { editableTarget, palettePanelActions, pickEscape } from '../view/keys';
@@ -265,7 +265,8 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
   );
   // 比較の HV の日次（#439。比較が見えている間だけ計算する）: AI の iv_stats と同じ休業日の集合（calendar.holidays）。確定前の日の仮の値は今の板の合成先物
   // （板が無い・清算値の板は出さない。snapshotAt はミリ秒 → 秒）
-  const cmpHvWindow = cmpHvN(cmpPicks);
+  // HV は選んだ N ごと（#440。同じ種類を設定違いで 2 本 = HV20 と HV60 など）。memo の依存は N の並びの文字列
+  const cmpHvKey = cmpHvWindows(cmpPicks).join(',');
   const cmpChain = state.chain;
   const cmpProv = useMemo(
     () =>
@@ -275,13 +276,13 @@ export function NextApp({ boot, prefs }: { boot: Boot; prefs: PrefsRead }) {
     [cmpChain],
   );
   const cmpDaily = atmMoves.daily;
-  const cmpHv = useMemo(
-    () =>
-      cmpShown && cmpDaily && cmpHvWindow !== null
-        ? hvDaily(cmpDaily.days, sqHolidays, cmpHvWindow, cmpProv)
-        : null,
-    [cmpShown, cmpDaily, cmpHvWindow, sqHolidays, cmpProv],
-  );
+  const cmpHv = useMemo(() => {
+    if (!cmpShown || !cmpDaily || cmpHvKey === '') return null;
+    const out = new Map<HvWindow, readonly HvDay[]>();
+    for (const n of cmpHvKey.split(',').map(Number) as HvWindow[])
+      out.set(n, hvDaily(cmpDaily.days, sqHolidays, n, cmpProv));
+    return out;
+  }, [cmpShown, cmpDaily, cmpHvKey, sqHolidays, cmpProv]);
   const holdCtl = useHoldMap(holdMapInput, atmMoves.moves, holdMapActive(shell, tier));
   const onHoldToggle = useCallback(() => send({ type: 'holdMap', open: !holdOpen }), [holdOpen]);
   const holdX0 = c.positions?.ctx.x0 ?? Number.NaN;

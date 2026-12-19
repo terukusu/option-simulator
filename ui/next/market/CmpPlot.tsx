@@ -141,10 +141,15 @@ function CmpPlotView(p: CmpPlotProps) {
           </clipPath>
           <g clip-path={`url(#${clipId})`}>
             {model.paths.map((l) => (
-              <g key={l.key} class={`cmp-series-g ${l.cls}`}>
-                <path class={`cmp-line ${l.cls}`} d={l.d || 'M0 0'} />
+              <g key={l.key} class={`cmp-series-g ${l.cls}${l.thin ? ' thin' : ''}`}>
+                <path class={`cmp-line ${l.cls}${l.thin ? ' thin' : ''}`} d={l.d || 'M0 0'} />
                 {l.dots && <path class={`cmp-dot ${l.cls}`} d={l.dots} />}
-                {l.progress && <path class={`cmp-line ${l.cls} progress`} d={l.progress} />}
+                {l.progress && (
+                  <path
+                    class={`cmp-line ${l.cls}${l.thin ? ' thin' : ''} progress`}
+                    d={l.progress}
+                  />
+                )}
               </g>
             ))}
           </g>

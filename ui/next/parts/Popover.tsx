@@ -27,6 +27,11 @@ import { escapeClaimed, overlayOnTop, useOverlay } from './overlay';
  * - within: 祖先のセレクタ。左右の揃えをその祖先の左右で判定し、祖先が縦にスクロールする要素なら
  *   開いたときにポップオーバーの下端が見えるまでその祖先の scrollTop だけを動かす（revealDelta）
  * - popClass（#87）: .popover に足すクラス（市場ピル・警告のタグの .wide）。省略時の DOM は #81 のまま
+ * - fit（#440）: 測らずに常に fit（窓の左右 8px の内側で中央の固定の位置）で開く。overflow: hidden の祖先（比較の系列の行・
+ *   パネルの本文）に吹き出しが切られないように。上下・祖先のスクロールで閉じる・Esc などは fit の既存の規則のまま。
+ *   横の位置は既定の fit（中央）のままで、ボタンに揃えたいときは呼び出し側の CSS が .fit の位置を上書きする（比較の
+ *   [系列の設定] = compare.css の .popover.cmp-set.fit がボタンの右端に揃える）。開いた後に吹き出しの高さが変わったら
+ *   （中身が増えたとき）上下を決め直す（ResizeObserver）
  *
  * 窓の下端で切れるとき（スクロールする祖先が無く、下に開くと窓の下端を越え、上なら入る）はボタンの上に開く（.above。
  * hintAbove。#320 第 2 弾で、説明カードの下に残す吹き出しの「用語:」が PC の窓の下で切れていたため）
@@ -38,6 +43,7 @@ export function Popover(p: {
   buttonClass?: string;
   within?: string;
   popClass?: string;
+  fit?: boolean;
 }) {
   const id = useId();
   const wrapRef = useRef<HTMLSpanElement>(null);
@@ -49,13 +55,19 @@ export function Popover(p: {
     if (inside) btnRef.current?.focus();
   };
   const { open, setOpen } = useOverlay(id, closeByEscape);
-  const [align, setAlign] = useState<'start' | 'end' | 'fit'>('start');
+  // fit（#440）は最初の描画から fit（揃えの前の一瞬でも祖先の中に絶対配置で出さない = 祖先をスクロールさせない）
+  const [align, setAlign] = useState<'start' | 'end' | 'fit'>(p.fit ? 'fit' : 'start');
   const [above, setAbove] = useState(false);
   const send = (ev: HintEvent) => setOpen(hintNext(open, ev));
 
   const within = p.within;
+  const fitAlways = p.fit === true;
   useLayoutEffect(() => {
     if (!open) return;
+    if (fitAlways) {
+      setAlign('fit');
+      return;
+    }
     const wrap = wrapRef.current;
     const b = btnRef.current?.getBoundingClientRect();
     if (!wrap || !b) return;
@@ -76,7 +88,7 @@ export function Popover(p: {
     // 跳ぶのは窓に入らないときだけ）。横を切る祖先（スクロールする .panel-body）では外へ出た部分が切れるので fit のまま
     const widen = a === 'fit' && host && getComputedStyle(host).overflowX === 'visible';
     setAlign(widen ? popAlign(b.left, b.right, pw, 0, window.innerWidth) : a);
-  }, [open, within]);
+  }, [open, within, fitAlways]);
 
   // 開いた後（揃えが決まった後）、窓の下端で切れるなら上に開く（スクロールする祖先があればその祖先の中で見せる = 下）
   useLayoutEffect(() => {
@@ -99,6 +111,36 @@ export function Popover(p: {
     const gap = above ? w.top - r.bottom : r.top - w.bottom;
     setAbove(hintAbove(w.top, w.bottom, gap, r.height, 0, window.innerHeight));
   }, [open, align]);
+
+  // fit（#440）: 開いている間に中身の高さが変わったら（比較の系列の設定で系列が増える・減る）上下を決め直す。すき間は
+  // 開いた後の幅に依らない var(--sp-1) なので、上下どちらに開いていてもボタンからの距離で測る
+  useLayoutEffect(() => {
+    if (!open || !fitAlways) return;
+    const wrap = wrapRef.current;
+    const pop = wrap?.querySelector('.popover');
+    if (!wrap || !(pop instanceof HTMLElement) || typeof ResizeObserver === 'undefined') return;
+    let last = -1;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      // 反映は次のフレーム（ResizeObserver loop completed with undelivered notifications を出さない）
+      raf = requestAnimationFrame(() => {
+        const r = pop.getBoundingClientRect();
+        if (Math.round(r.height) === last) return;
+        const first = last < 0;
+        last = Math.round(r.height);
+        if (first) return;
+        const w = wrap.getBoundingClientRect();
+        const gap = r.top >= w.bottom ? r.top - w.bottom : w.top - r.bottom;
+        setAbove(hintAbove(w.top, w.bottom, gap, r.height, 0, window.innerHeight));
+      });
+    });
+    ro.observe(pop);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [open, fitAlways]);
 
   // 開いた後（揃えが決まった後）、スクロールする祖先の中で下端が見えるようにする
   useLayoutEffect(() => {
