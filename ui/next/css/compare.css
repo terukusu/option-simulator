@@ -1,0 +1,140 @@
+/*
+ * 比較（#439。docs/ui-redesign.md §4.9）。部品は ui/next/market/CmpHistory.tsx・CmpPlot.tsx。ツールの行・読み取りの行・
+ * 描画域・状態の札は IV 推移と同じクラス（iv.css の .iv-tools・.iv-readout・.iv-wrap・.iv-state・.iv-badge）で、ここは
+ * 系列の行・線・色の見本・単位の札・右の縦軸の札だけ。色はトークンだけ（--cmp-iv・--cmp-hv・--cmp-fut）
+ */
+
+/* ===== 系列の行（ひな形・種類のトグル・HV の日数）。360px に 1 行で入るよう詰める ===== */
+.cmp-series {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-3);
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.cmp-series > .sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  background: var(--line-2);
+}
+
+.cmp-series .chip {
+  padding: 0 8px;
+}
+
+.cmp-series .seg > button {
+  padding: 0 6px;
+}
+
+/* < 400px（スマホ・タブレットの IV のパネル。768px のタブレットの枠は 333px 前後で最も狭い）: 間隔・左右を詰めて 11px */
+@container (max-width: 399.98px) {
+  .cmp-series {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+
+  .cmp-series .chip {
+    padding: 0 5px;
+    font-size: var(--fs-sm);
+  }
+
+  .cmp-series .seg {
+    gap: 1px;
+    padding: 1px;
+  }
+
+  .cmp-series .seg > button {
+    padding: 0 2px;
+    font-size: var(--fs-sm);
+  }
+}
+
+/* ===== 読み取りの行の色の見本（凡例を兼ねる。名前は文字の色、線の色は名前の左の短い見本だけ = EMA の行と同じ） ===== */
+.cmp-ro .k::before {
+  display: inline-block;
+  width: 10px;
+  height: 0;
+  margin-right: 4px;
+  vertical-align: middle;
+  border-top: 2px solid var(--ink-3);
+  content: "";
+}
+
+.cmp-ro .k.iv::before {
+  border-color: var(--cmp-iv);
+}
+
+.cmp-ro .k.hv::before {
+  border-color: var(--cmp-hv);
+}
+
+.cmp-ro .k.fut::before {
+  border-color: var(--cmp-fut);
+}
+
+/* まだ読めていない系列の値（「読み込み中…」。描画域の読み中と同じ弱い字。レビュー N8） */
+.cmp-ro > .v.pending {
+  color: var(--ink-3);
+  font-family: var(--font);
+}
+
+/* ===== 線（3 本とも同じ太さ。見分けは色と読み取りの名前）。確定前は IV 推移の線と同じく薄い破線 ===== */
+.cmp-wrap .cmp-line {
+  fill: none;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+}
+
+.cmp-wrap .cmp-line.progress {
+  opacity: 0.4;
+  stroke-dasharray: 3 2;
+}
+
+.cmp-wrap .cmp-line.iv {
+  stroke: var(--cmp-iv);
+}
+
+.cmp-wrap .cmp-line.hv {
+  stroke: var(--cmp-hv);
+}
+
+.cmp-wrap .cmp-line.fut {
+  stroke: var(--cmp-fut);
+}
+
+.cmp-wrap .cmp-dot.iv {
+  fill: var(--cmp-iv);
+}
+
+.cmp-wrap .cmp-dot.hv {
+  fill: var(--cmp-hv);
+}
+
+.cmp-wrap .cmp-dot.fut {
+  fill: var(--cmp-fut);
+}
+
+/* 右の縦軸の目盛り（左は iv.css の .ty = 右寄せ） */
+.cmp-wrap .ax .ty.right {
+  text-anchor: start;
+}
+
+/* 単位の札（2 軸のとき、各列の上端） */
+.cmp-wrap .ax .cmp-unit {
+  fill: var(--ink-2);
+  font-family: var(--font);
+}
+
+.cmp-wrap .ax .cmp-unit.left {
+  text-anchor: end;
+}
+
+.cmp-wrap .ax .cmp-unit.right {
+  text-anchor: start;
+}

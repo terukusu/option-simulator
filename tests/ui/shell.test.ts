@@ -4,6 +4,7 @@ import {
   aiVisible,
   CHART_MODES,
   chartMode,
+  cmpVisible,
   DOCK_LABELS,
   dockPanels,
   futVisible,
@@ -15,12 +16,14 @@ import {
   layoutTier,
   leftView,
   MARKET_VIEWS,
+  MARKET_VIEWS_OPT,
   metricsVisible,
   replayActive,
   SHEET_SNAP_PX,
   SHEET_TAP_PX,
   type ShellState,
   SMILE_VIEWS,
+  SMILE_VIEWS_OPT,
   shellReduce,
   smileView,
   visiblePanel,
@@ -129,6 +132,7 @@ describe('shellReduce', () => {
       ['smile', 'スマイル'],
       ['iv', 'IV 推移'],
       ['fut', '先物'],
+      ['cmp', '比較'],
     ]);
     expect(shellReduce(at({}), { type: 'market', market: 'iv' })).toEqual(at({ market: 'iv' }));
   });
@@ -138,6 +142,7 @@ describe('shellReduce', () => {
       ['iv', 'IV 推移'],
       ['smile', 'スマイル'],
       ['fut', '先物'],
+      ['cmp', '比較'],
     ]);
     for (const tier of ['phone', 'tablet'] as const) {
       expect(smileView(INITIAL_SHELL, tier)).toBe('iv');
@@ -218,6 +223,44 @@ describe('shellReduce', () => {
     expect(futVisible(fut({ panel: 'board' }), 'tablet')).toBe(false);
     // 既定（board）では見えない
     expect(futVisible(at({ panel: 'smile' }), 'phone')).toBe(false);
+  });
+
+  it('#439: 比較が見えているか（条件は IV 推移と同じで市場が cmp）・銘柄の推移を開いている間に比較を選ぶと推移を閉じて比較', () => {
+    expect(MARKET_VIEWS).toHaveLength(5);
+    expect(SMILE_VIEWS).toHaveLength(4);
+    expect(MARKET_VIEWS.at(-1)?.value).toBe('cmp');
+    expect(SMILE_VIEWS.at(-1)?.value).toBe('cmp');
+    // 銘柄の推移を開いている間の見出しの Seg: 並びは同じで IV 推移だけ短い字「IV」（読み上げは全文）
+    for (const [opt, views] of [
+      [MARKET_VIEWS_OPT, MARKET_VIEWS],
+      [SMILE_VIEWS_OPT, SMILE_VIEWS],
+    ] as const) {
+      expect(opt.map((v) => v.value)).toEqual(views.map((v) => v.value));
+      expect(opt.find((v) => v.value === 'iv')).toMatchObject({ label: 'IV 推移', short: 'IV' });
+    }
+    const cmp = (s: Partial<ShellState>) => at({ market: 'cmp', ...s });
+    for (const tier of ['phone', 'tablet', 'pc'] as const)
+      expect(smileView(cmp({}), tier)).toBe('cmp');
+    expect(cmpVisible(cmp({}), 'pc')).toBe(true);
+    // PC で左の列が AI なら見えない
+    expect(cmpVisible(cmp({ left: 'ai' }), 'pc')).toBe(false);
+    expect(cmpVisible(cmp({ panel: 'smile' }), 'tablet')).toBe(true);
+    expect(cmpVisible(cmp({ panel: 'smile', sheet: 'hidden' }), 'tablet')).toBe(true);
+    expect(cmpVisible(cmp({ panel: 'smile' }), 'phone')).toBe(true);
+    expect(cmpVisible(cmp({ panel: 'smile', sheet: 'hidden' }), 'phone')).toBe(false);
+    expect(cmpVisible(cmp({ panel: 'board' }), 'tablet')).toBe(false);
+    // IV 推移・先物推移とは同時に見えない
+    expect(ivVisible(cmp({ panel: 'smile' }), 'phone')).toBe(false);
+    expect(futVisible(cmp({ panel: 'smile' }), 'phone')).toBe(false);
+    expect(cmpVisible(at({ market: 'iv', panel: 'smile' }), 'phone')).toBe(false);
+    // 銘柄の推移を開いている間に比較を選ぶ → 推移を閉じて比較
+    const target = { month: '2030-11', ltd: '2030-11-14', k: 30000, type: 'put' as const };
+    const opened = shellReduce(at({ panel: 'smile' }), { type: 'opt', target, tier: 'phone' });
+    expect(smileView(opened, 'phone')).toBe('opt');
+    const s = shellReduce(opened, { type: 'market', market: 'cmp' });
+    expect(s.opt).toBeUndefined();
+    expect(smileView(s, 'phone')).toBe('cmp');
+    expect(cmpVisible(s, 'phone')).toBe(true);
   });
 
   it('タブレットで scenario は選べない（positions に読み替える）', () => {

@@ -13,6 +13,11 @@ export function Chip(p: {
   warn?: boolean;
   /** aria-label（文字を短くしたときの全文。省略時は属性を出さない。#85） */
   label?: string;
+  /**
+   * 押しても変わらない（aria-disabled="true"。disabled と違いフォーカスと読み上げを保つ。#439 比較の最後の 1 本・足せない
+   * 系列のトグル）。押したときの処理は呼び出し側（同じ値を返して何も起きない）
+   */
+  ariaDisabled?: boolean;
 }) {
   return (
     <button
@@ -20,6 +25,7 @@ export function Chip(p: {
       class={p.warn ? 'chip warn' : 'chip'}
       aria-pressed={p.pressed}
       aria-label={p.label}
+      aria-disabled={p.ariaDisabled ? 'true' : undefined}
       disabled={p.disabled}
       title={p.title}
       onClick={p.onClick}

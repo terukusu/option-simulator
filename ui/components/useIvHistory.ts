@@ -24,6 +24,7 @@ import type { Domain } from '../chart/scale';
 import {
   barsForTf,
   IV_DEFAULT_MODE,
+  IV_DEFAULT_TF,
   IV_LEFT_SLACK,
   type IvKeep,
   type IvMode,
@@ -98,24 +99,41 @@ const slackOf = <B extends IvBar>(s: IvLoadState<B>) => {
 /**
  * IV 推移。endpoint は同一オリジンの相対 URL（本番は /api/atm_iv。dev の合成の板・ファイルでは /fixtures/atm_iv）。
  */
-export function useIvHistory(active: boolean, endpoint: string): IvHistoryCtl<IvBar> {
-  return useBarHistory<IvBar>(active, endpoint, loadAtmIv);
+export function useIvHistory(
+  active: boolean,
+  endpoint: string,
+  initialTf: IvTf = IV_DEFAULT_TF,
+): IvHistoryCtl<IvBar> {
+  return useBarHistory<IvBar>(active, endpoint, loadAtmIv, initialTf);
 }
 
 /**
  * 先物推移（#190）。endpoint は本番は /api/future_bars、dev の合成の板・ファイルでは /fixtures/future_bars。
  */
-export function useFutureBars(active: boolean, endpoint: string): IvHistoryCtl<FutBar> {
-  return useBarHistory<FutBar>(active, endpoint, loadFutureBars);
+export function useFutureBars(
+  active: boolean,
+  endpoint: string,
+  initialTf: IvTf = IV_DEFAULT_TF,
+): IvHistoryCtl<FutBar> {
+  return useBarHistory<FutBar>(active, endpoint, loadFutureBars, initialTf);
 }
 
-/** 読み込みと見え方の状態（足の型 B と読み込みの関数 loader だけが系列ごとに違う） */
+/**
+ * 読み込みと見え方の状態（足の型 B と読み込みの関数 loader だけが系列ごとに違う）。initialTf = 初めの足（既定 1 時間。
+ * #439 の比較は日足）
+ */
 export function useBarHistory<B extends IvBar>(
   active: boolean,
   endpoint: string,
   loader: BarLoader<B>,
+  initialTf: IvTf = IV_DEFAULT_TF,
 ): IvHistoryCtl<B> {
-  const [load, setLoad] = useState<IvLoadState<B>>(INITIAL_IV_LOAD as IvLoadState<B>);
+  const [load, setLoad] = useState<IvLoadState<B>>(
+    () =>
+      (initialTf === INITIAL_IV_LOAD.tf
+        ? INITIAL_IV_LOAD
+        : { ...INITIAL_IV_LOAD, tf: initialTf }) as IvLoadState<B>,
+  );
   const [view, setView] = useState<IvView>(INITIAL_VIEW);
   const loadRef = useRef(load);
   // 表示の状態は ref が正（読み込みの応答の中で読み書きする）。setView は描き直しのため

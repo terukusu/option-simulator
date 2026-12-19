@@ -12,6 +12,7 @@ import {
   techParamsOr,
 } from '../prefs';
 import { writeKey } from '../storage';
+import { CMP_DEFAULT_PICKS, type CmpPick, cmpValidPicks, sameCmpPicks } from '../view/compare';
 import type { IndPaneHeights } from '../view/indicators';
 import {
   DEFAULT_TECH_LINE_WIDTHS,
@@ -103,6 +104,16 @@ export function usePrefs(initial: PrefsRead, storage: Storage | null) {
     },
     [commit],
   );
+  // 比較の系列（#439）: 既定と同じ → キーを消す、同じ値・不正な組 → 書かない
+  const setCompare = useCallback(
+    (picks: readonly CmpPick[]) => {
+      const { compare: old, ...rest } = ref.current;
+      if (!cmpValidPicks([...picks])) return;
+      if (sameCmpPicks(picks, old ?? CMP_DEFAULT_PICKS)) return;
+      commit(sameCmpPicks(picks, CMP_DEFAULT_PICKS) ? rest : { ...rest, compare: [...picks] });
+    },
+    [commit],
+  );
   const storedLw = prefs.techLineWidths;
   const techLineWidths = useMemo(() => techLineWidthsOr(storedLw), [storedLw]);
   // 段とツールに渡す期間（保存した組が変わったときだけ作り直す = 指標の再計算は期間が変わったときだけ）
@@ -120,5 +131,6 @@ export function usePrefs(initial: PrefsRead, storage: Storage | null) {
     techLineWidths,
     setTechLineWidths,
     setAiProfile,
+    setCompare,
   };
 }

@@ -19,25 +19,38 @@ export type LeftView = 'market' | 'ai';
 export type SheetStage = 'hidden' | 'peek' | 'full';
 /**
  * 市場の見え方の一覧（PC の見出しの Seg。#85。#79 で IV 推移、#190 で先物推移を足した）。IV 推移・先物推移は PC では
- * 市場の列の section.smile の領域に描く（板と同じく市場の列を入れ替える）。
+ * 市場の列の section.smile の領域に描く（板と同じく市場の列を入れ替える）。#439 で比較（cmp）を末尾に足した。
  */
 export const MARKET_VIEWS = [
   { value: 'board', text: '板' },
   { value: 'smile', text: 'スマイル' },
   { value: 'iv', text: 'IV 推移' },
   { value: 'fut', text: '先物' },
+  { value: 'cmp', text: '比較' },
 ] as const;
 export type MarketView = (typeof MARKET_VIEWS)[number]['value'];
 /**
  * スマホ・タブレットのスマイル（ドックの「IV」）のパネルの見出しの Seg（#79。オーナー判断 4: ドックを増やさず、パネルの
- * 中で切り替える。#130 で IV 推移を左に。#190 で先物推移を右端に）。送るのは同じ { type: 'market' }（PC 以外では board は
+ * 中で切り替える。#130 で IV 推移を左に。#190 で先物推移を右端に。#439 で比較を末尾に）。送るのは同じ { type: 'market' }（PC 以外では board は
  * 「IV 推移」と同じ = 既定）
  */
 export const SMILE_VIEWS = [
   { value: 'iv', text: 'IV 推移' },
   { value: 'smile', text: 'スマイル' },
   { value: 'fut', text: '先物' },
+  { value: 'cmp', text: '比較' },
 ] as const;
+/**
+ * 銘柄の推移を開いている間の見出しの Seg（#439）: 銘柄の名前と Seg が 1 行に並ぶので、IV 推移を短い字「IV」に
+ * （SegOption.short。読み上げ・ホバーは全文。入れ替えは ui/next/css/iv.css）。Seg が増えて銘柄の名前が切れたので
+ */
+function ivShort<T extends readonly { value: string; text: string }[]>(views: T) {
+  return views.map((v) =>
+    v.value === 'iv' ? { ...v, label: v.text, short: 'IV' } : v,
+  ) as unknown as T;
+}
+export const MARKET_VIEWS_OPT = ivShort(MARKET_VIEWS);
+export const SMILE_VIEWS_OPT = ivShort(SMILE_VIEWS);
 /** opt = 銘柄の推移（#319。Seg の項目には無い。板の K・足の詳細から開く） */
 export type SmileView = (typeof SMILE_VIEWS)[number]['value'] | 'opt';
 /** 舞台のグラフの表示（凡例行の [線 | 面]。#88） */
@@ -165,11 +178,12 @@ const leftFor = (panel: PanelId, cur: LeftView): LeftView =>
   panel === 'ai' ? 'ai' : panel === 'board' || panel === 'smile' ? 'market' : cur;
 
 /**
- * スマイルのパネル（PC は市場の列の section.smile）に描くもの。PC は市場が iv / fut のときだけそれ、PC 以外は市場が
- * smile / fut のときだけそれ（既定の board は IV 推移。#130・#190）
+ * スマイルのパネル（PC は市場の列の section.smile）に描くもの。PC は市場が iv / fut / cmp のときだけそれ、PC 以外は市場が
+ * smile / fut / cmp のときだけそれ（既定の board は IV 推移。#130・#190・#439）
  */
 export function smileView(s: ShellState, tier: Tier): SmileView {
   if (s.opt) return 'opt';
+  if (s.market === 'cmp') return 'cmp';
   if (s.market === 'fut') return 'fut';
   if (tier === 'pc') return s.market === 'iv' ? 'iv' : 'smile';
   return s.market === 'smile' ? 'smile' : 'iv';
@@ -197,6 +211,11 @@ export function ivVisible(s: ShellState, tier: Tier): boolean {
 /** 先物推移が見えているか（#190。条件は ivVisible と同じで smileView が fut） */
 export function futVisible(s: ShellState, tier: Tier): boolean {
   return smileShown(s, tier, 'fut');
+}
+
+/** 比較が見えているか（#439。条件は ivVisible と同じで smileView が cmp） */
+export function cmpVisible(s: ShellState, tier: Tier): boolean {
+  return smileShown(s, tier, 'cmp');
 }
 
 /** 銘柄の推移が見えているか（#319。条件は ivVisible と同じで smileView が opt） */

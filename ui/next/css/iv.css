@@ -407,19 +407,17 @@
 
 /*
  * スマホ・タブレットの IV のパネルの見出しの Seg が 3 つ（[IV 推移 | スマイル | 先物]。#190）になったので、市場の列の狭い
- * PC と同じく見出し行の Seg・拡大のボタンの左右を詰める（スマイルの見出し「スマイル」が 360px で切れないように）
+ * PC と同じく見出し行の Seg・拡大のボタンの左右を詰める（スマイルの見出し「スマイル」が 360px で切れないように）。
+ * #439 で比較を足して 4 つになったので、PC 1200〜1279px と同じ 4px に（タブレット 768px のスマイルの見出しが切れないように）
  */
 @media (max-width: 1199.98px) {
   section.smile .panel-head {
     gap: 6px;
   }
 
-  section.smile .panel-head .seg > button {
-    padding: 0 6px;
-  }
-
+  section.smile .panel-head .seg > button,
   section.smile .panel-head .seg.zoom > button {
-    padding: 0 5px;
+    padding: 0 4px;
   }
 }
 
@@ -804,6 +802,29 @@
 section.smile[aria-label="銘柄の推移"] .panel-head .sub {
   color: var(--ink);
   font-family: var(--mono);
+}
+
+/*
+ * #439: 見出しの Seg が 1 つ増えた（比較）ので、銘柄の推移の見出しでは Seg の「IV 推移」を「IV」（SegOption.short。読み上げ・
+ * ホバーは全文）にし、見出しの間隔を 4px に詰めて、銘柄の名前（「11月限 67,750 P」の幅）を切らない
+ */
+section.smile[aria-label="銘柄の推移"] > .panel-head {
+  gap: 4px;
+}
+
+section.smile[aria-label="銘柄の推移"] > .panel-head .seg > button > .seg-full {
+  display: none;
+}
+
+section.smile[aria-label="銘柄の推移"] > .panel-head .seg > button > .seg-short {
+  display: inline;
+}
+
+/* < 1200px（タブレット 768px の IV のパネルが最も狭い = 325px）は Seg のボタンの左右も 2px に（幅の床 24px のまま） */
+@media (max-width: 1199.98px) {
+  section.smile[aria-label="銘柄の推移"] > .panel-head .seg > button {
+    padding: 0 2px;
+  }
 }
 
 /*

@@ -170,8 +170,11 @@ export function sessionMinutesBetween(
   return sum / 60;
 }
 
+/** 時刻だけを読む足（横軸の和集合の足 = #439 比較もそのまま渡せる） */
+type TBar = { readonly t: number };
+
 /** 線を分けるか（a・b は隣り合う足。先物の限月交代では分けない = 期近のつなぎ足。#190） */
-function isGap(a: IvBar, b: IvBar, tf: IvTf, nonTradingDays: ReadonlySet<string>): boolean {
+function isGap(a: TBar, b: TBar, tf: IvTf, nonTradingDays: ReadonlySet<string>): boolean {
   if (isIvPeriodTf(tf)) {
     // 週足・月足: 間の週 / 月に取引日が 1 日でもあれば分ける（連休だけの週は分けない）
     const end = jstDayIndex(ivPeriodStart(b.t, tf));
@@ -194,7 +197,7 @@ function isGap(a: IvBar, b: IvBar, tf: IvTf, nonTradingDays: ReadonlySet<string>
 
 /** 線の区間（index の [最初, 最後] の列。欠けで分ける。足が 0 本なら空） */
 export function lineSegments(
-  bars: readonly IvBar[],
+  bars: readonly TBar[],
   tf: IvTf,
   nonTradingDays: ReadonlySet<string>,
 ): [number, number][] {
@@ -202,8 +205,8 @@ export function lineSegments(
   const out: [number, number][] = [];
   let from = 0;
   for (let i = 1; i < bars.length; i++) {
-    const a = bars[i - 1] as IvBar;
-    const b = bars[i] as IvBar;
+    const a = bars[i - 1] as TBar;
+    const b = bars[i] as TBar;
     if (isGap(a, b, tf, nonTradingDays)) {
       out.push([from, i - 1]);
       from = i;
@@ -292,24 +295,24 @@ export interface IvKeep {
  * 今の表示範囲の時刻（足の切替の前に取る）。足が 0 本なら null。週足・月足（tf）の to は最後の足の週 / 月の終わり
  * （週足 → 日足で最後の週の残りの日を落とさない）
  */
-export function ivKeepOf(bars: readonly IvBar[], viewport: Domain, tf?: IvTf): IvKeep | null {
+export function ivKeepOf(bars: readonly TBar[], viewport: Domain, tf?: IvTf): IvKeep | null {
   const n = bars.length;
   if (n === 0) return null;
   const i0 = Math.min(Math.max(Math.ceil(viewport[0]), 0), n - 1);
   const i1 = Math.min(Math.max(Math.floor(viewport[1]), 0), n - 1);
-  const a = bars[Math.min(i0, i1)] as IvBar;
-  const b = bars[Math.max(i0, i1)] as IvBar;
+  const a = bars[Math.min(i0, i1)] as TBar;
+  const b = bars[Math.max(i0, i1)] as TBar;
   const to = tf && isIvPeriodTf(tf) ? ivNextPeriodStart(b.t, tf) - 1 : b.t;
   return { from: a.t, to, right: viewport[1] >= n - 1 };
 }
 
 /** t 以上の最初の index（無ければ n） */
-function lowerBound(bars: readonly IvBar[], t: number): number {
+function lowerBound(bars: readonly TBar[], t: number): number {
   let lo = 0;
   let hi = bars.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if ((bars[mid] as IvBar).t < t) lo = mid + 1;
+    if ((bars[mid] as TBar).t < t) lo = mid + 1;
     else hi = mid;
   }
   return lo;
@@ -320,7 +323,7 @@ function lowerBound(bars: readonly IvBar[], t: number): number {
  * 重なるときだけ）、それも無ければ初期表示（右端から IV_INITIAL_BARS 本 + 右に IV_RIGHT_OFFSET 本）
  */
 export function resolveIvViewport(
-  bars: readonly IvBar[],
+  bars: readonly TBar[],
   tf: IvTf,
   viewport: Domain | null,
   keep: IvKeep | null,
@@ -355,18 +358,18 @@ export const IV_LEFT_SLACK = 10;
  * 置き換えた）ときは null（初期表示）
  */
 export function ivFollowViewport(
-  prev: readonly IvBar[],
-  next: readonly IvBar[],
+  prev: readonly TBar[],
+  next: readonly TBar[],
   viewport: Domain | null,
 ): Domain | null {
   if (!viewport || prev.length === 0 || next.length === 0) return null;
   if (prev === next) return viewport;
-  const first = next[0] as IvBar;
+  const first = next[0] as TBar;
   const ip = lowerBound(prev, first.t);
   if (ip >= prev.length) return null;
-  const t = (prev[ip] as IvBar).t;
+  const t = (prev[ip] as TBar).t;
   const inx = lowerBound(next, t);
-  if (inx >= next.length || (next[inx] as IvBar).t !== t) return null;
+  if (inx >= next.length || (next[inx] as TBar).t !== t) return null;
   const shift = viewport[1] >= prev.length - 1 ? next.length - prev.length : inx - ip;
   return shift === 0 ? viewport : [viewport[0] + shift, viewport[1] + shift];
 }
@@ -587,9 +590,9 @@ export interface IvTick {
   label: string;
 }
 
-/** 横軸の目盛り（見えている足の範囲で、ラベルが重ならない最も細かい区切り） */
-function xTicksOf(
-  bars: readonly IvBar[],
+/** 横軸の目盛り（見えている足の範囲で、ラベルが重ならない最も細かい区切り。#439 の比較も使う） */
+export function ivXTicks(
+  bars: readonly TBar[],
   tf: IvTf,
   i0: number,
   i1: number,
@@ -604,9 +607,9 @@ function xTicksOf(
     if (rule.maxTf < sec) continue;
     // 区切りの足の index（ラベルは数が入るときだけ作る）
     const at: number[] = [];
-    let prevKey = from <= i1 ? rule.key((bars[from - 1] as IvBar).t) : 0;
+    let prevKey = from <= i1 ? rule.key((bars[from - 1] as TBar).t) : 0;
     for (let i = from; i <= i1; i++) {
-      const key = rule.key((bars[i] as IvBar).t);
+      const key = rule.key((bars[i] as TBar).t);
       if (key !== prevKey) at.push(i);
       prevKey = key;
     }
@@ -614,7 +617,7 @@ function xTicksOf(
     if (at.length * TICK_GAP > widthPx) continue;
     const ticks = at.map((i) => ({
       x: sx(i),
-      label: rule.label((bars[i] as IvBar).t, (bars[i - 1] as IvBar).t),
+      label: rule.label((bars[i] as TBar).t, (bars[i - 1] as TBar).t),
     }));
     last = dropOverlaps(ticks);
     if (last.length >= ticks.length * TICK_KEEP) return last;
@@ -962,7 +965,7 @@ export function ivChartModel(p: IvChartInput): IvChartModel {
   const step = yVals.length > 1 ? (yVals[1] as number) - (yVals[0] as number) : 1;
   const yDigits = Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
   const yTicks = yVals.map((v) => ({ y: r1(sy(v)), label: fmtNum(v, yDigits) }));
-  const xTicks = xTicksOf(bars, p.tf, i0, i1, sx, range[1] - range[0]).map((t) => ({
+  const xTicks = ivXTicks(bars, p.tf, i0, i1, sx, range[1] - range[0]).map((t) => ({
     ...t,
     x: r1(t.x),
   }));

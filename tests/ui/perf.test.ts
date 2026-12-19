@@ -47,6 +47,15 @@ import { answerModel, markNumbers, parseAiText } from '../../ui/view/aiText';
 import { atmStrike, boardRows } from '../../ui/view/board';
 import { boardBadges, boardRowTexts } from '../../ui/view/boardPanel';
 import { bookListModel } from '../../ui/view/bookList';
+import {
+  cmpAxes,
+  cmpAxis,
+  cmpChartModel,
+  cmpCrosshair,
+  cmpDefs,
+  cmpLines,
+  cmpReadout,
+} from '../../ui/view/compare';
 import { FUT_SERIES, futEmaOverlays, futRollMarks } from '../../ui/view/futHistory';
 import { headerModel, keptBoardNote } from '../../ui/view/header';
 import { hedgeModel } from '../../ui/view/hedge';
@@ -66,6 +75,7 @@ import {
   ivCrosshair,
   ivFollowViewport,
   ivFullDomain,
+  ivTradingDayStart,
   lineSegments,
   resampleBars,
   resolveIvViewport,
@@ -1801,6 +1811,83 @@ describe('性能（#79 IV 推移の 1 フレーム）', () => {
     };
     expect(frame()).toBeGreaterThan(1000);
     expectWithinBudget('#207 先物推移の境目のドラッグ', frame, { warmup: 10, runs: 30 });
+  });
+
+  // #439 AC4: 比較のパネル（IV・HV・先物の 3 系列・左右の 2 軸）のパンの 1 フレーム。横軸の和集合・線は足の並びが
+  // 変わったときだけ（記録）。HV は日次の値を足の取引日に当てる（架空の値）
+  it(`#439 比較: 1 分足 1 万本 × 3 系列のパンの 1 フレーム（cmpChartModel。${BUDGET_MS} ms 以内）`, () => {
+    const days = [
+      ...new Set(
+        bars.map((b) =>
+          new Date((ivTradingDayStart(b.t, ntd) + 9 * 3600) * 1000).toISOString().slice(0, 10),
+        ),
+      ),
+    ];
+    const hv = days.map((d, i) => ({ d, hv: 15 + Math.sin(i / 2), provisional: false }));
+    const defs = cmpDefs([{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }]);
+    const axes = cmpAxes(defs);
+    const axis = cmpAxis(bars, futs);
+    const linesIn = {
+      axis,
+      tf: '1m' as const,
+      defs,
+      iv: { bars, inProgress: true },
+      fut: { bars: futs, inProgress: true },
+      hv,
+      nonTradingDays: ntd,
+    };
+    const lines = cmpLines(linesIn);
+    const cfull = ivFullDomain(axis.bars.length);
+    let tick = 0;
+    const frame = () => {
+      tick = (tick + 1) % 40;
+      const m = cmpChartModel({
+        axis,
+        tf: '1m',
+        lines,
+        axes,
+        viewport: [cfull[0] + tick, cfull[1] - 40 + tick],
+        width: 900,
+        height: 420,
+      });
+      return m.paths.reduce((a, x) => a + x.d.length, 0);
+    };
+    expect(frame()).toBeGreaterThan(1000);
+    expectWithinBudget('#439 比較のパン（3 系列・2 軸）', frame, { warmup: 10, runs: 30 });
+    record(
+      '#439 比較の横軸と線（和集合 + 3 本。読み込み・足の切替のときだけ）',
+      () => {
+        const ax = cmpAxis(bars, futs);
+        return cmpLines({ ...linesIn, axis: ax }).length;
+      },
+      { warmup: 3, runs: RECORD_RUNS },
+    );
+    const model = cmpChartModel({
+      axis,
+      tf: '1m',
+      lines,
+      axes,
+      viewport: [cfull[0], cfull[1] - 40],
+      width: 900,
+      height: 420,
+    });
+    record(
+      '#439 比較の十字線と読み取り（O(1)）',
+      () => {
+        tick = (tick + 1) % 40;
+        const c = cmpCrosshair({
+          axis,
+          tf: '1m',
+          viewport: [cfull[0], cfull[1] - 40],
+          cursor: 5000 + tick,
+          y: 100 + tick,
+          lines,
+          model,
+        });
+        return (c?.x ?? 0) + cmpReadout(axis, '1m', defs, lines, 5000 + tick).items.length;
+      },
+      { warmup: 5, runs: RECORD_RUNS },
+    );
   });
 });
 

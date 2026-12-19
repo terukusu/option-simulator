@@ -665,3 +665,50 @@ describe('AI に渡す自分の前提（#156 AC1）', () => {
     expect(isAiProfile(1)).toBe(false);
   });
 });
+
+describe('#439 比較のパネルの重ねる系列（compare）', () => {
+  const base = { schema_version: 1, theme: 'dark', capital_yen: 3_000_000 };
+  const read = (compare: unknown) => readPrefs(JSON.stringify({ ...base, compare })).prefs;
+
+  it('往復: 既定と違う組を compare に書き、読むと同じ値。版は 1 のまま', () => {
+    const p = { ...readPrefs(JSON.stringify(base)).prefs };
+    const compare = [{ kind: 'hv' as const, n: 60 as const }, { kind: 'fut' as const }];
+    const text = serializePrefs({ ...p, compare });
+    const o = JSON.parse(text);
+    expect(o.compare).toEqual([{ kind: 'hv', n: 60 }, { kind: 'fut' }]);
+    expect(o.schema_version).toBe(1);
+    const back = readPrefs(text).prefs;
+    expect(back.compare).toEqual(compare);
+    // 既存のキーを消さない
+    expect(back.theme).toBe('dark');
+    expect(back.margin.capitalYen).toBe(3_000_000);
+  });
+
+  it('不正（知らない kind・N が 5 / 10 / 20 / 60 以外・4 本・同じ種類の重複・配列でない）は既定「IV と HV」', () => {
+    for (const bad of [
+      [{ kind: 'opt' }],
+      [{ kind: 'hv', n: 15 }],
+      [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }, { kind: 'hv', n: 5 }],
+      [{ kind: 'iv' }, { kind: 'iv' }],
+      { kind: 'iv' },
+      'iv',
+    ]) {
+      const p = read(bad);
+      expect(p.compare).toBeUndefined();
+      // ほかのキーは残る
+      expect(p.theme).toBe('dark');
+      expect(p.margin.capitalYen).toBe(3_000_000);
+    }
+  });
+
+  it('既定（IV と HV(20)）のときはキーを書かない・キーの無い古い保存は既定', () => {
+    const p = readPrefs(JSON.stringify(base)).prefs;
+    expect(p.compare).toBeUndefined();
+    const text = serializePrefs({ ...p, compare: [{ kind: 'iv' }, { kind: 'hv', n: 20 }] });
+    expect(JSON.parse(text).compare).toBeUndefined();
+    expect(read([{ kind: 'iv' }, { kind: 'hv', n: 20 }]).compare).toBeUndefined();
+    // 不正な組は書かない
+    const bad = serializePrefs({ ...p, compare: [{ kind: 'iv' }, { kind: 'iv' }] });
+    expect(JSON.parse(bad).compare).toBeUndefined();
+  });
+});
