@@ -66,7 +66,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 画面（#415。`docs/design.md` 5.7「今の板が取れないとき」）: 板が無い（または表示中が清算値の板）ときに `/api/chain` が失敗（ログイン切れを除く）したら読み、保存した最後の板と `snapshot_at` の新しい方を出す。市場ピルに警告のタグ「前営業日の清算値」・理由の 1 行・供給元の板の行「JSCC の清算値（MM/DD）」。bid = ask の板なので F は合成先物（パリティ）、スマイル・ATM は mid = 清算値段（板全体で気配の IV が無い = 上の `bid_iv` の行の規則）。気配の幅に関わる値（スプレッドコスト）は「—」、裁定のチェックの幅は呼値の 2 倍。今の必要証拠金の JSCC の基準日は D（板の時刻 D 15:45 の前営業日ではない）。テストは `tests/data/settlement.test.ts`・`tests/ui/settlement.test.ts`（合成の清算値の板 `fixtures/synthetic/settlement_chain.json`。`scripts/synthBoard.ts` の `buildSettlementChainJson`）、画面は `npm run ui:check -- --settlement`
 
-取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は BigQuery の表（既定は optionchan。契約は 8.4。`docs/design.md` 13.1 の K25）だけから作っており、その領域が `bigquery` でない（`DATA_SOURCE=file`・`quotes` の既定は `none`。3.1）と 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
+取引カレンダー（`/api/calendar`）は板とは別のエンドポイント。供給元が返せなければ 503 で、画面は同梱の版（`data/calendar/calendar.json`）を使う。`source` が `bigquery` 以外の API の版は、ヘッダの前提に「API の版」と出す。IV 推移（`/api/atm_iv`）・日次の値（`/api/atm_daily`）・先物推移（`/api/future_bars`。#190）・銘柄の推移（`/api/option_bars`。#319）は BigQuery の表（既定は optionchan。契約は 8.4。`docs/design.md` 13.1 の K25）だけから作っており（先物推移は公開の取得元の日経225 の値からも作れる。3.2）、その領域が `bigquery` でない（`DATA_SOURCE=file`・`quotes` の既定は `none`。3.1）と 503（IV 推移・追証マップの過去の点・先物推移・銘柄の推移は「読めない」）。
 
 ## 3. API の供給元のアダプタ
 
@@ -87,7 +87,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 | `calendar`（取引カレンダー） | `DATA_SOURCE_CALENDAR` | `calendar` | `bigquery` / `file`（`CALENDAR_FILE`）/ `none` |
 | `iv`（IV 推移） | `DATA_SOURCE_IV` | `atm_iv` | `bigquery` / `none` |
 | `daily`（日次の値） | `DATA_SOURCE_DAILY` | `atm_daily` | `bigquery` / `none` |
-| `bars`（足） | `DATA_SOURCE_BARS` | `future_bars`・`option_bars` | `bigquery` / `none` |
+| `bars`（足） | `DATA_SOURCE_BARS` | `future_bars`・`option_bars` | `bigquery` / `hyperliquid` / `dukascopy` / `none`（`hyperliquid`・`dukascopy` は `future_bars` だけ。`option_bars` は 503 `no_source`。3.2） |
 | `jscc`（JSCC） | `DATA_SOURCE_JSCC` | `jscc_scenarios`・`jscc_factors`（同じ回の取り込みで揃っていないと使えない）・`settlement_chain`（清算値段から作る前営業日の板。#415） | `bigquery` / `none` |
 
 - 領域の変数が無い・空なら `DATA_SOURCE` から決める（`DATA_SOURCE` と領域の変数はどちらも前後の空白を落として読む。解決した 6 領域の値は起動時にログ `data_sources` に種類だけ出す）（今と同じ応答になる対応表。`settings.LEGACY_DOMAINS`）:
@@ -99,13 +99,31 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
   | `quotes` | `quotes` | `file` | `none` |
 
 - `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`、清算値の板は 503。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
-- 過去データ（`iv`・`daily`・`bars`）と `jscc` の取れる値は `bigquery` / `none` だけ（`file` は作らない。`docs/design.md` 13.1 の K25・K18）。optionchan 以外のデータを使うなら、契約の表（過去データは 8.4、JSCC は 7.7）を BigQuery に用意する
-- 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`。エラーの文は許される値を並べる（入力値は入れない）
+- 過去データ（`iv`・`daily`・`bars`）と `jscc` の取れる値は `bigquery` / `none` だけ（`file` は作らない。`docs/design.md` 13.1 の K25・K18）。optionchan 以外のデータを使うなら、契約の表（過去データは 8.4、JSCC は 7.7）を BigQuery に用意する。例外は `bars` の公開の取得元の値 `hyperliquid`・`dukascopy`（先物推移だけ。3.2）
+- 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`、bars `hyperliquid` / `dukascopy` → calendar が `none` でない、bars `dukascopy` → `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`（実装は #449・#450）。エラーの文は許される値を並べる（入力値は入れない）
 - 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。9 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足・清算値の板は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
 - 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
 - 例（手元）: 板は自分の気配の一覧、JSCC と過去データは BigQuery = `DATA_SOURCE_CHAIN=quotes QUOTES_FILE=… CALENDAR_FILE=… GCP_PROJECT=…`（他の領域は既定の `bigquery`）
 - 画面の名乗り: ブラウザは API の板を読むときに `/api/sources` を読み（`data/sources.ts`。読めた値は保つ。読めなければ全領域「不明」で止まらず、次の [最新] で読み直す）、実際に読んだ出どころ（dev の合成・ファイル選択の板・同梱のカレンダー）と合わせて、市場ピルの詳細に「供給元」の 6 行を出す（`ui/view/sources.ts`。設計 7.4）
 - 食い違いの印（`data/sourceMismatch.ts`。設計 7.4・7.5）: 2 領域の名乗りがどちらも値を持ち違う = **混ぜている** とき、次を市場ピルのタグ `供給元の食い違い` と該当の行の 1 文で出す。`jscc_date`（板と JSCC。当て直しの基準日 ≠ 板から求めた基準日、今の JSCC が `not_ready`、当て直しが `no_recent`）、`jscc_keys`（板と JSCC。今の JSCC に足の銘柄が 1 件以上無い = 銘柄のキーの対応が違う可能性）、`iv_definition`（板と IV 推移。IV 推移の足があり今の板から「今」の点が求まれば、その点と過去の系列の iv30 の定義が違いうる。IV 推移の凡例の下にも 1 行）。`calendar_sq`（板の `sq_date`・`last_trading_day` が画面の取引カレンダーから求めた日と違う。`covered_until` 以下の限月だけ）は混ぜていなくても判定する。閾値は日付の一致（離れ 0 営業日で印）と件数 ≥ 1。全領域が同じ供給元（既定の全 `bigquery`）なら `calendar_sq` 以外は出ない
+
+### 3.2 公開の取得元の足（#448・[ADR-0016](adr-0016-index-bars-public-sources.md)）
+
+optionchan を持たない人のために、領域 `bars` の `future_bars`（先物推移・比較の先物・テクニカル・AI の `technicals`）を **公開の取得元**（申し込み・契約なしで誰でも同じ条件で取れる取得元。`docs/design.md` 13.1 の K26）の日経225 の値（指数の足）から作れる。実装は #449（hyperliquid）・#450（dukascopy）・#451（画面）。本番の `bars` は `bigquery` のまま。
+
+| 値（`DATA_SOURCE_BARS`） | 取得元 | 記号 | 要るもの |
+|---|---|---|---|
+| `hyperliquid` | 公開 API（鍵なし） | `xyz:JP225` | 取引カレンダー |
+| `dukascopy` | 公式の S3（`eu-west-1`・Requester Pays。費用は使う人の AWS アカウント持ち） | `JPNIDXJPY` | 取引カレンダー・使う人の AWS の資格情報（環境変数 `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`・任意の `AWS_SESSION_TOKEN` だけを読む） |
+
+- 足の契約: 今の `/api/future_bars` と同じ形に、上の階層の任意のキー `instrument: "index"` を足す（無ければ先物 = 今の bigquery の応答）。足ごとの `m` は今の `contract_at` の規則（その時刻の期近の限月）で付ける（前の版の画面の検査を通す。足が限月の値という意味ではない）。画面は `index` のとき「日経225 の値」と出し、限月の印・「今」の印を出さない
+- 取引時間の外の足: 足の区間が先物の立会の窓（日中 8:45〜15:40・夜間 17:00〜翌 5:55。取引日だけ）に重ならない足は捨てる。1h 以上の端の足は窓の外の値動きを含む。取引カレンダーが要るので calendar が `none` の組では起動しない
+- 1d: Hyperliquid は 4 時間足（境が 17:00 の取引日の境に揃う）、Dukascopy は 1 時間足を、今の bigquery と同じ取引日（17:00 の境）に束ねる。Hyperliquid の日足は終が 17:00 直前の値で、高安に寄り前・引け後の値動きを含みうる
+- さかのぼれる範囲: Hyperliquid は足の長さごとに直近 約 5,000 本（1m 約 3.4 日・1h 約 208 日・1d 約 833 日）。範囲の外は 200 の空の足。右端は Hyperliquid がほぼ今、Dukascopy が最大 約 1 日半遅れ（`last_at` で分かる）。`/api/sources` の `since` は null
+- 通信: 固定の接続先・転送を追わない・環境のプロキシを使わない・締め切り・大きさと同時の数の上限・自動の再試行なし・依存パッケージなし（Dukascopy の署名は標準ライブラリの SigV4）。失敗は 503。外へ出すのは記号・足の長さ・期間だけ
+- 設定の例（GCP なし。`api/README.md` と同じく `api/` で起動）: `DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json DATA_SOURCE_BARS=hyperliquid`（API のイメージには同梱のカレンダーが入っていないので `CALENDAR_FILE` を渡す）
+- 先物との差: 指数の値は先物そのものではない。別のプロジェクトでの実測（Hyperliquid と期近の先物の 1 時間足の終値 1,082 本）で差の絶対値は中央値 0.14%・95% 点 0.32%・最大 0.85%。Dukascopy は未測。差は補正しない
+- 利用条件は扱わない（冒頭の 1 文のとおり。使う人が確かめて設定する）。既定（何も設定しない）では外へつながない
 
 ## 4. 中立の気配の一覧（`DATA_SOURCE=quotes`。形式のバージョン 1）
 
