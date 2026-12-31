@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ChainLoadError, loadFutureBars } from '../../data/adapter';
-import { futureBarsUrl, validateFutureBarsJson } from '../../data/futureBars';
+import {
+  futInstrumentOf,
+  futureBarsUrl,
+  mergeFutInstrument,
+  validateFutureBarsJson,
+} from '../../data/futureBars';
 import {
   atmIvQuery,
   SYNTH_FUT_LAST_AT,
@@ -82,6 +87,49 @@ describe('validateFutureBarsJson', () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.errors.some((e) => e.startsWith(path))).toBe(true);
+  });
+});
+
+describe('instrument（#451。ADR-0016 決定 3: 先物と言い切れるのはキーが無いときだけ）', () => {
+  const plain = validateFutureBarsJson(ok, '1h');
+  it.each([
+    ['instrument が無い', ok, 'future'],
+    ['"index"', { ...ok, instrument: 'index' }, 'index'],
+    ['知らない値 "etf"', { ...ok, instrument: 'etf' }, 'index'],
+    ['知らない値 1', { ...ok, instrument: 1 }, 'index'],
+    ['知らない値 null', { ...ok, instrument: null }, 'index'],
+  ])('%s → %s（ok: true で足・last_at はキー無しの応答と同じ）', (_, json, want) => {
+    const r = validateFutureBarsJson(json, '1h');
+    expect(r.ok).toBe(true);
+    if (!r.ok || !plain.ok) return;
+    expect(r.value.instrument).toBe(want);
+    expect(r.value.bars).toEqual(plain.value.bars);
+    expect(r.value.lastAt).toBe(plain.value.lastAt);
+    expect({ start: r.value.start, end: r.value.end }).toEqual({
+      start: plain.value.start,
+      end: plain.value.end,
+    });
+  });
+
+  it('instrument の値で検査の失敗は変わらない（足の誤りはそのまま失敗）', () => {
+    const r = validateFutureBarsJson({ ...ok, instrument: 'index', tf: '1d' }, '1h');
+    expect(r.ok).toBe(false);
+  });
+
+  it('futInstrumentOf: キーが無い / 値が undefined → future、ほかはすべて index', () => {
+    expect(futInstrumentOf({})).toBe('future');
+    expect(futInstrumentOf({ instrument: undefined })).toBe('future');
+    expect(futInstrumentOf({ instrument: 'index' })).toBe('index');
+    expect(futInstrumentOf({ instrument: 'future' })).toBe('index');
+    expect(futInstrumentOf({ instrument: false })).toBe('index');
+    expect(futInstrumentOf(null)).toBe('future');
+  });
+
+  it('mergeFutInstrument: どちらかが index なら index（可換）', () => {
+    expect(mergeFutInstrument('future', 'future')).toBe('future');
+    expect(mergeFutInstrument('future', 'index')).toBe('index');
+    expect(mergeFutInstrument('index', 'future')).toBe('index');
+    expect(mergeFutInstrument('index', 'index')).toBe('index');
   });
 });
 

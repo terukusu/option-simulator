@@ -109,7 +109,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 ### 3.2 公開の取得元の足（#448・[ADR-0016](adr-0016-index-bars-public-sources.md)）
 
-optionchan を持たない人のために、領域 `bars` の `future_bars`（先物推移・比較の先物・テクニカル・AI の `technicals`）を **公開の取得元**（申し込み・契約なしで誰でも同じ条件で取れる取得元。`docs/design.md` 13.1 の K26）の日経225 の値（指数の足）から作れる。hyperliquid は #449、dukascopy は #450 で実装、画面は #451。本番の `bars` は `bigquery` のまま。
+optionchan を持たない人のために、領域 `bars` の `future_bars`（先物推移・比較の先物・テクニカル・AI の `technicals`）を **公開の取得元**（申し込み・契約なしで誰でも同じ条件で取れる取得元。`docs/design.md` 13.1 の K26）の日経225 の値（指数の足）から作れる。hyperliquid は #449、dukascopy は #450、画面は #451 で実装（応答の `instrument` が `index` のとき「日経225 の値」と出し、限月の印・「今」の印を出さない）。本番の `bars` は `bigquery` のまま。
 
 | 値（`DATA_SOURCE_BARS`） | 取得元 | 記号 | 要るもの |
 |---|---|---|---|

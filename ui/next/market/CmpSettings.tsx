@@ -80,6 +80,8 @@ function CmpSettingsView(p: {
   defs: readonly CmpSeriesDef[];
   /** 板の要約（#441。板が無ければ null） */
   board: CmpOptBoard | null;
+  /** 先物の口が指数の足（#451。名前「日経225 の値」が長いので見出しは縮めた形 + title） */
+  longFut?: boolean;
   onPicks: (picks: readonly CmpPick[]) => void;
 }) {
   const { picks, defs, board } = p;
@@ -211,16 +213,19 @@ function CmpSettingsView(p: {
           // ブロックのキーは系列ごとの安定した id（設定を変えてもブロックを作り直さない = 押したボタンのフォーカスを保つ。
           // 外した系列のブロックは消え、残った系列が外したブロックの DOM を継がない）
           const bk = ids[i] ?? -1 - i;
+          // 見出しを縮めた形にするか（銘柄・指数の足の先物。全文は title とブロックの名前）
+          const shortHead = !!d.opt || (!!p.longFut && d.kind === 'fut');
           return (
             // biome-ignore lint/a11y/useSemanticElements: fieldset は既定の枠・余白と flex の癖があるので div + role="group"
             <div key={bk} class="cmp-set-blk" role="group" aria-label={d.name}>
               <div class="cmp-set-row head">
-                {/* 銘柄は縮めた形（限月は 2 行目の Seg。全文は title とブロックの名前 = 320px の 1 行目に [もう 1 本]・[外す] と並べる） */}
+                {/* 銘柄・指数の足の先物（#451）は縮めた形（銘柄の限月は 2 行目の Seg。全文は title とブロックの名前 = 320px の
+                    1 行目に [もう 1 本]・[外す] と並べる） */}
                 <span
                   class={`k ${d.cls}${d.thin ? ' thin' : ''}`}
-                  {...(d.opt ? { title: d.name } : {})}
+                  {...(shortHead ? { title: d.name } : {})}
                 >
-                  {d.opt ? d.short : d.name}
+                  {shortHead ? d.short : d.name}
                 </span>
                 <span class="spacer" />
                 <Chip

@@ -137,6 +137,8 @@
 
 IV 推移は ATM IV（30 日固定）、先物推移は日経225 先物（ラージ・期近）のローソク足 / 線です（1 分・5 分・15 分・1 時間・4 時間・日足・週足・月足）。十字線で値を読め、左へパンすると過去のデータを追加で読み込みます。IV 推移にはシナリオの水準の線も引きます。先物は期近をつないだ足（値は調整しない）で、限月が替わった所に縦の点線と限月のラベルが出ます。IV 推移と先物を切り替えても、足と見ていた期間はそのままです。
 
+足を公開の取得元の日経225 の値（指数の足。下の「はじめる（GCP なし）」）にしているときは、凡例・比較の系列名・AI のテクニカルの見出しが「日経225 の値」になり、限月の印と「今」の印は出ません（先物そのものの値ではありません）。
+
 先物推移には **EMA の 3 本**（既定 5・25・75）を重ね、[RSI] [MACD] [SO] で価格の下に **テクニカル指標の段** を出せます。段の境目のドラッグで高さを変え、段をダブルクリック / ダブルタップすると、その段だけを大きくできます。十字線の縦線は価格と全部の段で同じ足にそろいます。
 
 <p align="center"><img src="docs/images/fut-history.webp" alt="ダーク。日経225 先物の日足のローソク足に EMA の 3 本、下に RSI・MACD・SO の段。限月が替わった所に縦の点線と 9月限・12月限 のラベル、十字線と各段の値" width="80%"></p>
@@ -263,6 +265,17 @@ npm run dev        # http://localhost:5173/ — 合成の板で開く
 
 自分の板の BigQuery を読むときは、`api/` を `GCP_PROJECT=<PROJECT_ID>` で起動して `[最新]`（下の「開発」と [`api/README.md`](api/README.md)）。
 
+板の BigQuery を持たなくても、先物推移・比較・AI のテクニカルの足を公開の取得元の **日経225 の値（指数の足）** で動かせます。`api/` を次のように起動し、別の端末で `npm run dev` を開いて `[最新]` を押し、**その後で** 先物推移・比較を開きます（`/api` は手元の Flask へ渡ります。`[最新]` の前に開いていたら合成の足のままなので、ページを開き直してから `[最新]`）。
+
+```sh
+cd api && uv sync --locked --python 3.13
+DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
+  DATA_SOURCE_BARS=hyperliquid uv run --locked flask --app simulator_api.app run -p 8080
+```
+
+- 画面の凡例は「日経225 の値（指数の足・円）」になります。先物そのものの値ではなく、先物と少し離れることがあります。限月の印と「今」の印は出ず、取引時間の外の足も出ません
+- さかのぼれる範囲: Hyperliquid は 2026-04 の前半から（1 分足は直近 約 3.4 日・1 時間足は 約 208 日）。長い過去は `DATA_SOURCE_BARS=dukascopy`（使う人の AWS の資格情報が要る。下の「開発」）。範囲より前は足がありません
+
 ## 開発
 
 Node 24 を使う（`.node-version`）。
@@ -293,6 +306,7 @@ npm run ui:check -- --flows       # 保存・共有・テーマ・キーボー�
 npm run ui:check -- --quotes-only # 気配だけの板（気配の IV・グリーク・ATM の表示・約定・日経平均が無い板）で開いて測る
 npm run ui:check -- --no-board    # 板を返さない dev の応答で開き、手入力（F・評価時刻と足 1 本）で始める手順を測る
 npm run ui:check -- --settlement  # 板を返さない dev の応答と前営業日の清算値の板（合成）で開き、タグ・損益グラフ・スマイルを測る
+npm run ui:check -- --index-bars  # 先物推移の足を指数の足（日経225 の値）にして、先物推移・比較の名前と印を測る（dev は DEV_INDEX_BARS=1 npm run dev）
 npm run ui:check -- --icons       # ボタンのアイコンの項目（大きさ・はみ出し・開閉の印）だけを測る
 npm run ui:check -- --dom <file>  # 要素の tag.class の並びを書き出す（DOM の変化の比較用）
 npm run ui:check -- --shots <dir> # スクリーンショット（合成の板だけ。リポジトリに入れない）。--url <base> で起動中の dev サーバーを使う

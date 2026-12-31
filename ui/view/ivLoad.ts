@@ -25,9 +25,18 @@
  * - 週足・月足（#436）は日足の読み込みを共有する（ivSource = 1d）。表示する足（barsForTf。左端の欠けた週 / 月を除く）が
  *   初期表示の本数（IV_INITIAL_BARS）に満たず左が終わっていなければ、続けて左の 1 回分を読む（ivNeedsFill。loaded・
  *   setTf・open の後。空の左の連鎖と同じくデバウンスなし。本数に届くか左が終わったら止まる）
+ * - 足の銘柄 instrument（#451。先物推移の口だけ。IV 推移では future のまま）: 足をつないだ応答の instrument のどれか
+ *   1 回でも index なら index（ADR-0016 決定 3「先物と言い切れるのは無いときだけ」）。足の違う応答・捨てた応答・失敗では
+ *   変えず、足の切替・最新化でも戻さない（供給元は起動の設定でセッション中に変わらない）
  */
 
-import type { AtmIvData, AtmIvSource, IvBar } from '../../data';
+import {
+  type AtmIvData,
+  type AtmIvSource,
+  type FutInstrument,
+  type IvBar,
+  mergeFutInstrument,
+} from '../../data';
 import {
   barsForTf,
   IV_DEFAULT_TF,
@@ -70,6 +79,8 @@ const ceilDay = (t: number) => Math.ceil(t / DAY_S) * DAY_S;
 /** 応答（検証済み。足の型 B は総称 = IV は IvBar、先物は FutBar） */
 export interface IvData<B extends IvBar = IvBar> extends Omit<AtmIvData, 'bars'> {
   bars: B[];
+  /** 足の銘柄（先物推移の応答だけ。無い = future） */
+  instrument?: FutInstrument;
 }
 
 /** 読み済みの足（時刻は UNIX 秒） */
@@ -122,6 +133,8 @@ export interface IvLoadState<B extends IvBar = IvBar> {
   lastAt: number | null;
   /** 追加読み込みを出した最後の nudge（同じ nudge の edge では読まない。まだなら −1） */
   edgeNudge: number;
+  /** 足の銘柄（先物推移の口だけ意味を持つ。つないだ応答のどれかが index なら index） */
+  instrument: FutInstrument;
 }
 
 export const INITIAL_IV_LOAD: IvLoadState = {
@@ -134,6 +147,7 @@ export const INITIAL_IV_LOAD: IvLoadState = {
   error: null,
   lastAt: null,
   edgeNudge: -1,
+  instrument: 'future',
 };
 
 /** 見ていた時間の範囲（right = 右端の足が見えていた） */
@@ -382,6 +396,7 @@ export function ivLoadReduce<B extends IvBar>(
         error: null,
         entries: { ...s.entries, [f.src]: entry },
         lastAt: maxOf(s.lastAt, a.data.lastAt),
+        instrument: mergeFutInstrument(s.instrument, a.data.instrument ?? 'future'),
       };
       // 空の左の後は続けて次を読む（表示範囲は変わらないので左端にいるまま）
       if (f.side === 'left' && a.data.bars.length === 0 && !entry.leftDone) {

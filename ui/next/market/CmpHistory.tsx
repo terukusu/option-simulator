@@ -17,11 +17,13 @@ import {
   type CmpSourceState,
   cmpAxes,
   cmpDefs,
+  cmpFutName,
   cmpHvN,
   cmpLines,
   cmpOptBaseName,
   cmpReadout,
   cmpReadoutDense,
+  cmpReadoutLongName,
   cmpSetHvN,
   cmpStatus,
   cmpToggle,
@@ -69,7 +71,9 @@ export interface CmpHistoryProps {
 function CmpHistoryView(p: CmpHistoryProps) {
   const { ctl, picks } = p;
   const { tf, axis, viewport } = ctl;
-  const defs = useMemo(() => cmpDefs(picks), [picks]);
+  // 先物の口が指数の足（#451）なら系列名を「日経225 の値」に（キー・色・単位は同じ）
+  const futName = cmpFutName(ctl.fut.load.instrument);
+  const defs = useMemo(() => cmpDefs(picks, futName), [picks, futName]);
   const axes = useMemo(() => cmpAxes(defs), [defs]);
   const { needs, opt } = ctl;
   const ivV = ivLoadView(ctl.iv.load);
@@ -132,6 +136,8 @@ function CmpHistoryView(p: CmpHistoryProps) {
   const ro = cmpReadout(axis, tf, defs, lines, shown, pending);
   // < 520px で値か MA を持つ系列が 2 本以上 → 読み取りは色の見本と値だけ（名前は読み上げ・ホバーに全文。#440）
   const dense = cmpReadoutDense(defs);
+  // 先物の口が指数の足（#451）なら < 350px の段でも色の見本と値だけ（名前が長い）
+  const longName = cmpReadoutLongName(defs, ctl.fut.load.instrument);
 
   // 読み込みの状態（選んだ口ごと。HV だけのときの IV は横軸の口）
   const sources: (CmpSourceState & { retry: () => void })[] = [];
@@ -150,7 +156,7 @@ function CmpHistoryView(p: CmpHistoryProps) {
     sources.push(
       barSource(picks.some((x) => x.kind === 'iv') ? 'IV' : CMP_HV_AXIS_NAME, ivV, ctl.iv.retry),
     );
-  if (needs.fut) sources.push(barSource('先物', futV, ctl.fut.retry));
+  if (needs.fut) sources.push(barSource(futName, futV, ctl.fut.retry));
   if (needs.daily)
     sources.push({
       name: 'HV',
@@ -260,10 +266,16 @@ function CmpHistoryView(p: CmpHistoryProps) {
             </span>
           )}
           <span class="spacer" />
-          <CmpSettings picks={picks} defs={defs} board={p.board} onPicks={p.onPicks} />
+          <CmpSettings
+            picks={picks}
+            defs={defs}
+            board={p.board}
+            longFut={ctl.fut.load.instrument === 'index'}
+            onPicks={p.onPicks}
+          />
         </div>
         <div
-          class={`iv-readout cmp-ro${ro.progress ? ' progress' : ''}${dense ? ' dense' : ''}`}
+          class={`iv-readout cmp-ro${ro.progress ? ' progress' : ''}${dense ? ' dense' : ''}${longName ? ' long' : ''}`}
           aria-live="off"
         >
           <span class="time">{ro.time}</span>

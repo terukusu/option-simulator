@@ -72,3 +72,37 @@ describe('覚え（10 分）', () => {
     expect(ok.calls).toHaveLength(4);
   });
 });
+
+describe('#451: 足の銘柄（instrument）', () => {
+  type Inst = FutureBarsData['instrument'];
+  /** 右端・左の応答の instrument を選べる偽の読み込み（左は failLeft で失敗） */
+  function fakeInst(right: Inst, left: Inst, failLeft = false) {
+    const base = fake(failLeft);
+    const loader = async (tf: AtmIvSource, opts: AtmIvLoadOptions = {}) => {
+      const d = await base.loader(tf, opts);
+      const inst = opts.range ? left : right;
+      return inst === undefined ? d : { ...d, instrument: inst };
+    };
+    return loader;
+  }
+
+  it('右端が future・左が index → instrument: "index"', async () => {
+    const d = await loadTechnicalsData('/i1', fakeInst('future', 'index'), 0);
+    expect(d.instrument).toBe('index');
+  });
+
+  it('両方 future（キー無し・"future"）→ instrument のキーを付けない（今と同じ）', async () => {
+    const a = await loadTechnicalsData('/i2', fakeInst(undefined, undefined), 0);
+    expect('instrument' in a).toBe(false);
+    const b = await loadTechnicalsData('/i3', fakeInst('future', 'future'), 0);
+    expect('instrument' in b).toBe(false);
+  });
+
+  it('左が失敗 → 右端の値（右端が index なら index、future ならキー無し）', async () => {
+    const a = await loadTechnicalsData('/i4', fakeInst('index', 'future', true), 0);
+    expect(a.instrument).toBe('index');
+    expect(a.daily).toHaveLength(1);
+    const b = await loadTechnicalsData('/i5', fakeInst('future', 'index', true), 0);
+    expect('instrument' in b).toBe(false);
+  });
+});

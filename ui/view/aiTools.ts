@@ -34,6 +34,7 @@ import { fin, greeksOf, legId, r1, r2, round, yen } from './aiRound';
 import { type TechnicalsData, technicalsTool } from './aiTechnicals';
 import { FAIR_POSITION_LABEL, fairPriceText } from './fairValue';
 import { fmtNum } from './format';
+import { INDEX_BARS_NAME } from './futHistory';
 import { type MarginCalc, marginLine, marginNow, marginPointOrNow, marginTail } from './margin';
 import { AMOUNT_UNIT_LABEL, fmtAmount, metricsModel } from './metrics';
 import { clampDays, type PnlBase, THOUSAND_YEN_FROM } from './pnlChart';
@@ -125,6 +126,23 @@ export const AI_TOOL_LABEL: Record<AiToolName, string> = {
 
 export const isAiToolName = (v: unknown): v is AiToolName =>
   typeof v === 'string' && (AI_TOOL_NAMES as readonly string[]).includes(v);
+
+/**
+ * カードの見出し: technicals の結果が指数の足（instrument: "index"。#451）なら「テクニカル（日経225 の値）」、ほかは
+ * AI_TOOL_LABEL（知らない名前はそのまま）。結果を待つ間は結果が無いので AI_TOOL_LABEL
+ */
+export function aiToolTitle(name: string, result: unknown): string {
+  if (!isAiToolName(name)) return name;
+  if (
+    name === 'technicals' &&
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { instrument?: unknown }).instrument === 'index'
+  ) {
+    return `テクニカル（${INDEX_BARS_NAME}）`;
+  }
+  return AI_TOOL_LABEL[name];
+}
 
 /** シナリオの格子の軸（tools.py の説明と同じ） */
 export const GRID_DX_PCT = [-10, -5, -3, 0, 3, 5, 10] as const;
@@ -642,7 +660,7 @@ export function toolCard(
   result: unknown,
   status: ToolStatus,
 ): ToolCard {
-  const title = isAiToolName(name) ? AI_TOOL_LABEL[name] : name;
+  const title = aiToolTitle(name, status === 'pending' ? null : result);
   if (status === 'pending') {
     const line = BARS_TOOLS.has(name) ? '足を読み込み中…' : '計算中…';
     return { title, input: null, lines: [line], applicable: false, pending: true };

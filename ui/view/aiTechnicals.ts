@@ -18,9 +18,12 @@
  *   （短い方が上か・交差から何本目）。足りない間（ウォームアップ。週足の 75 など）は値・並び順が null。基準率は今と同じ並び順
  * - 期間（#205）: データに載った params（NextApp が端末の設定の値を入れる = 段と同じ値）。無い・不正 → 既定。出力の
  *   params は実際に使った期間（AI が「RSI（9）」のように書ける）。基準率の状態もこの期間の指標で決める
+ * - 指数の足（#451・ADR-0016 決定 3・8）: データの instrument が index（日経225 の値。m は取引カレンダーから求めた期近で
+ *   足の銘柄ではない）なら、限月をまたぐ窓を除かない（rolls_excluded は 0）。結果の上の階層に instrument: "index" を足す
+ *   （先物のときはキーを付けない = 今の結果と同じ）
  */
 
-import type { FutBar } from '../../data';
+import type { FutBar, FutInstrument } from '../../data';
 import {
   barsInEmaOrder,
   barsInZone,
@@ -48,6 +51,8 @@ export interface TechnicalsData {
   hourly: readonly FutBar[];
   /** 指標の期間（#205。端末の設定 = 先物推移の段と同じ値。無い・不正 → 既定） */
   params?: TechParams;
+  /** 足の銘柄（#451。無い = future。index = 日経225 の値の指数の足） */
+  instrument?: FutInstrument;
 }
 
 /** ツールが使う期間（データの params。無い・不正 → 既定） */
@@ -122,6 +127,7 @@ export function techFrame(
   horizon: number,
   params: TechParams = DEFAULT_TECH_PARAMS,
   ind: Indicators = indicators(bars, params),
+  instrument: FutInstrument = 'future',
 ): R {
   const n = bars.length;
   const last = n - 1;
@@ -129,8 +135,9 @@ export function techFrame(
   // 結果に使う最後の足（最新の足は確定前のことがある）。今の足自身（last）は条件の候補に入れない
   const lastUsable = n - 2;
   // 期近のつなぎ足（調整なし。#190）: 限月交代をまたぐ窓は跳びが騰落率に入るので除く（両端の限月が違う = 間で交代。
-  // 週足は束ねた最後の日足の限月）
-  const sameContract = (a: number, b: number) => bars[a]?.m === bars[b]?.m;
+  // 週足は束ねた最後の日足の限月）。指数の足は限月の交代が無い（m は足の銘柄ではない）ので除かない
+  const sameContract =
+    instrument === 'index' ? () => true : (a: number, b: number) => bars[a]?.m === bars[b]?.m;
   const out: R = {
     tf,
     n_bars: n,
@@ -294,7 +301,9 @@ export function technicalsTool(
   const tfs = TECH_TFS.filter((t) => tfIn.includes(t));
   const kinds = TECH_INDICATORS.filter((k) => indIn.includes(k));
   const p = techParamsOf(data);
+  const instrument: FutInstrument = data.instrument === 'index' ? 'index' : 'future';
   return {
+    ...(instrument === 'index' ? { instrument } : {}),
     params: {
       rsi: p.rsi,
       macd: [p.macdFast, p.macdSlow, p.macdSignal],
@@ -304,7 +313,15 @@ export function technicalsTool(
       stoch_zones: [STOCH_LOW, STOCH_HIGH],
     },
     frames: tfs.map((tf) =>
-      techFrame(techBars(data, tf), tf, kinds, (h as number | undefined) ?? TECH_HORIZON[tf], p),
+      techFrame(
+        techBars(data, tf),
+        tf,
+        kinds,
+        (h as number | undefined) ?? TECH_HORIZON[tf],
+        p,
+        undefined,
+        instrument,
+      ),
     ),
   };
 }

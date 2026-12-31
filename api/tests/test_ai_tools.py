@@ -504,3 +504,19 @@ def test_strike_quote_result_rejects_unknown_and_long():
     r2["rows"] = r2["rows"][:1] * 11
     with pytest.raises(Bad):
         spec.check(r2, "r")
+
+
+def test_technicals_instrument_index():
+    """#451（ADR-0016 決定 3・8）: 指数の足のときの結果の上の階層の instrument: "index" を通す。"future"・ほかの値は
+    enum で拒む（ブラウザは先物のときキーを付けない）。キー無し（今の結果）は今と同じく通る"""
+    spec = REGISTRY["technicals"].result_shape
+    full = SAMPLE["technicals"]["results"][0]["result"]
+    assert "instrument" not in full
+    assert spec.check(copy.deepcopy(full), "r") == full
+    idx = {**copy.deepcopy(full), "instrument": "index"}
+    assert spec.check(idx, "r")["instrument"] == "index"
+    for bad in ["future", "etf", 1, None, True]:
+        with pytest.raises(Bad) as e:
+            spec.check({**copy.deepcopy(full), "instrument": bad}, "r")
+        assert e.value.reason == "enum"
+        assert e.value.path == "r.instrument"

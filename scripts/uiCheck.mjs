@@ -287,6 +287,8 @@
 //                                          0 個を期待する（データ元の IV・ATM の表示が無いと iv30 を出さない）
 //   --compare                              #439: 比較のパネル（IV・先物・HV を重ねる）の検査だけ。--flows と一緒なら手順だけ。
 //                                          中身は scripts/uiCheckCompare.mjs の冒頭（既定の実行・--flows にも入る）
+//   --index-bars                           #451: 先物推移の足を指数の足（instrument: "index"）にして先物推移・比較の名前と印。
+//                                          中身は scripts/uiCheckIndexBars.mjs の冒頭（--flows にも入る）
 //
 // 動き（#91 段 C）: 既定の実行・--parts は reducedMotion: 'reduce'（終わった後の配置を測る）、--flows は no-preference。
 // 縦・横 = ページのスクロール量（scrollHeight − innerHeight・scrollWidth − innerWidth）。body が切っている（overflow: hidden）
@@ -304,6 +306,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareChecks } from './uiCheckCompare.mjs';
+import { indexBarsChecks } from './uiCheckIndexBars.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -361,6 +364,7 @@ const known = new Set([
   '--no-board',
   '--settlement',
   '--compare',
+  '--index-bars',
 ]);
 for (const a of args) {
   if (a.startsWith('--') && !known.has(a)) {
@@ -400,6 +404,7 @@ const lossRailOnly = flag('--loss-rail');
 const noBoardOnly = flag('--no-board');
 const settlementOnly = flag('--settlement');
 const compareOnly = flag('--compare');
+const indexBarsOnly = flag('--index-bars');
 if (zoomOnly && (flows || landOnly || parts)) {
   // 拡大の状態はほかの振り分けに負けて黙って流れなくなるので、組み合わせはエラーにする（#328）
   console.error('--zoom は --flows・--land・--parts と一緒に使えない');
@@ -4321,7 +4326,7 @@ async function futSweep() {
 
 // ---- 比較のパネル（#439 AC5・AC6）。検査の本体は scripts/uiCheckCompare.mjs（このファイルが Biome の 1 MiB の上限に
 // 近いので分けた）。ここは共通の手続きを渡すだけ
-const { cmpSweep, cmpFlows } = compareChecks({
+const { cmpSweep, cmpFlows, openCmp, openCmpSet, cmpSetLayout } = compareChecks({
   newContext,
   pageUrl,
   waitReady,
@@ -4339,6 +4344,25 @@ const { cmpSweep, cmpFlows } = compareChecks({
   fail: () => {
     failed = true;
   },
+});
+
+// #451 指数の足（検査の本体は scripts/uiCheckIndexBars.mjs）
+const { indexBarsAll } = indexBarsChecks({
+  newContext,
+  pageUrl,
+  waitReady,
+  report,
+  check,
+  prefsText,
+  twoLegs,
+  openFut,
+  openCmp,
+  openCmpSet,
+  cmpSetLayout,
+  SIZES,
+  PHONE_MAX,
+  WORKSPACE_KEY,
+  PREFS_KEY,
 });
 
 // ---- #325 ポジションから「板から追加」（--pick と --flows。既定の実行は pickBandAll）
@@ -8087,6 +8111,8 @@ async function runFlows() {
   await noBoardAll();
   // #415 今の板が取れないときの清算値の板（--settlement だけでも流せる）
   await settlementAll();
+  // #451 指数の足（--index-bars だけでも流せる）
+  await indexBarsAll();
   // #318 画像から建玉を読み取る（--import だけでも流せる）
   await importAll();
 
@@ -22629,6 +22655,8 @@ try {
     await noBoardAll();
   } else if (settlementOnly && !parts) {
     await settlementAll();
+  } else if (indexBarsOnly && !parts) {
+    await indexBarsAll();
   } else if (compareOnly && !parts) {
     if (flows)
       for (const vp of [

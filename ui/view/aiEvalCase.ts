@@ -325,13 +325,17 @@ function readTurn(v: unknown): AiEvalTurn | null {
 
 const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** 先物の足（data/futureBars.ts の FutBar。t・o・h・l・c の数と限月 m） */
+/** 先物の足（data/futureBars.ts の FutBar。t・o・h・l・c の数と限月 m）と足の銘柄 instrument（#451。任意） */
 function readTechnicals(v: unknown): TechnicalsData | null {
   if (!isObj(v) || !Array.isArray(v.daily) || !Array.isArray(v.hourly)) return null;
   const bar = (b: unknown) =>
     isObj(b) && fin(b.t) && fin(b.o) && fin(b.h) && fin(b.l) && fin(b.c) && typeof b.m === 'string';
   if (!v.daily.every(bar) || !v.hourly.every(bar)) return null;
   if (v.params !== undefined && !isObj(v.params)) return null;
+  // 足の銘柄（#451）: 無い / future / index だけ（ほかはケースの形の誤り）
+  if (v.instrument !== undefined && v.instrument !== 'future' && v.instrument !== 'index') {
+    return null;
+  }
   return v as unknown as TechnicalsData;
 }
 

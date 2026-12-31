@@ -14,9 +14,12 @@
  *   期間つきの名前と値 = 凡例を兼ねる）。値は model/technicals.ts の emaSet（AI のツール technicals と同じ計算）。足りない
  *   間（ウォームアップ）は線を描かず値は —
  * - 色は持たない（CSS のクラス名だけ）。値は円の整数（桁区切り）、時刻は JST
+ * - 指数の足（応答の instrument が index。#451・ADR-0016 決定 3・8）: 公開の取得元の日経225 の値で、m はその足の銘柄では
+ *   ない（取引カレンダーから求めた期近）。限月交代の印・読み取りの限月・「今」の 1 点を出さず（futRollMarks・futReadout・
+ *   futNowPoint の instrument）、凡例・描画域の名前・ⓘ の文は futTexts で「日経225 の値」の側にする
  */
 
-import type { ChainJson, FutBar } from '../../data';
+import type { ChainJson, FutBar, FutInstrument } from '../../data';
 import { type EmaSet, lastTradingDay, type TechParams } from '../../model';
 import { type Domain, linear } from '../chart/scale';
 import { fmtNum } from './format';
@@ -58,15 +61,16 @@ export const FUT_ROLL_LABEL_GAP_PX = 56;
 /**
  * 限月交代の印: 限月が前の足と違う足ごとに、その足の左（index − 0.5）の x と新しい限月の札。表示範囲（index の
  * viewport）の中の交代だけ。札は左から見て、前に出した札の x から FUT_ROLL_LABEL_GAP_PX 未満なら出さない（線だけ）。
- * range = 描画域の横の画素範囲（ivChartModel の range）
+ * range = 描画域の横の画素範囲（ivChartModel の range）。指数の足（instrument = index）は出さない（[]）
  */
 export function futRollMarks(
   bars: readonly FutBar[],
   viewport: Domain,
   range: Domain,
+  instrument: FutInstrument = 'future',
 ): FutRollMark[] {
   const n = bars.length;
-  if (n < 2) return [];
+  if (n < 2 || instrument === 'index') return [];
   const sx = linear(viewport, range);
   const i0 = Math.max(1, Math.ceil(viewport[0] + 0.5));
   const i1 = Math.min(n - 1, Math.floor(viewport[1] + 0.5));
@@ -130,7 +134,8 @@ export function futNowValue(
 
 /**
  * 「今」の印の位置（足の index）と値: 表の最後の行（lastAt）より新しい板で、限月が最後の足と同じときだけ。位置の規則は
- * IV 推移の ivNowPoint と同じ（今の足の区間が最後の足と同じならその足、違えば最後の足の右）
+ * IV 推移の ivNowPoint と同じ（今の足の区間が最後の足と同じならその足、違えば最後の足の右）。指数の足（instrument =
+ * index）は出さない（板の先物の値は指数の足と比べられない）
  */
 export function futNowPoint(
   now: FutNowValue | null,
@@ -138,9 +143,10 @@ export function futNowPoint(
   tf: IvTf,
   lastAt: number | null,
   nonTradingDays: ReadonlySet<string>,
+  instrument: FutInstrument = 'future',
 ): { index: number; iv: number } | null {
   const last = bars.at(-1);
-  if (!now || !last || last.m !== now.m) return null;
+  if (instrument === 'index' || !now || !last || last.m !== now.m) return null;
   const v: IvNowValue = { t: now.t, iv: now.price, method: 'interp' };
   return ivNowPoint(v, bars, tf, lastAt, nonTradingDays);
 }
@@ -150,17 +156,19 @@ export interface FutReadout extends IvReadout {
   contract: string;
 }
 
+/** 読み取りの行。指数の足（instrument = index）は限月の札を出さない（contract = ''） */
 export function futReadout(
   bars: readonly FutBar[],
   tf: IvTf,
   cursor: number | null,
   rightLoaded: boolean,
+  instrument: FutInstrument = 'future',
 ): FutReadout {
   const ro = ivReadout(bars, tf, cursor, rightLoaded, fmtYen);
   const n = bars.length;
   const i = cursor === null ? n - 1 : Math.min(Math.max(Math.round(cursor), 0), n - 1);
   const b = bars[i];
-  return { ...ro, contract: b ? futContractLabel(b.m) : '' };
+  return { ...ro, contract: b && instrument !== 'index' ? futContractLabel(b.m) : '' };
 }
 
 /** 先物推移のカーソル（足と、触っている所。pane = 'price' は価格の描画域、段の種類は段の上、null は縦線だけ） */
@@ -230,6 +238,36 @@ export const FUT_PLOT_LABEL = '先物推移のグラフ（矢印でパン・+ �
 export const FUT_IMG_LABEL = '日経225 先物（ラージ・期近）の推移（縦軸 円）';
 /** 1〜5 の行き先の枠の名前（スマイルのパネルで先物推移を見せているとき） */
 export const FUT_FOCUS_LABEL = '先物推移の図';
+
+/** 指数の足（#451）の系列の名前（先物推移の凡例・比較の系列名・テクニカルの見出しで共用） */
+export const INDEX_BARS_NAME = '日経225 の値';
+/** 指数の足の凡例の長い形（列が 520px 未満では隠れる） */
+export const FUT_INDEX_LEGEND_LONG = '（指数の足・円）';
+/** 指数の足の描画域の svg の名前 */
+export const FUT_INDEX_IMG_LABEL = '日経225 の値（指数の足）の推移（縦軸 円）';
+/** 指数の足の ⓘ のデータの説明（ADR-0016 決定 8 の段落 + 読み込みの 1 文。限月交代・「今」の説明は入れない） */
+export const FUT_INDEX_NOTE =
+  '公開の取得元の日経225 の値（指数の足）。先物そのものの値ではなく、先物と少し離れることがある。限月の印と「今」の印は出さない。取引時間の外の足は出さない。読むのは開いたとき・⟳・左右の端へパンしたときだけ（トップバーの [最新] では読み直さない）';
+
+/** 足の銘柄で替わる文言（凡例・凡例の長い形・描画域の svg の名前・ⓘ のデータの説明） */
+export interface FutTexts {
+  legend: string;
+  legendLong: string;
+  imgLabel: string;
+  note: string;
+}
+
+/** 足の銘柄の文言を選ぶ（future = 今の先物の文言、index = 日経225 の値） */
+export function futTexts(instrument: FutInstrument): FutTexts {
+  return instrument === 'index'
+    ? {
+        legend: INDEX_BARS_NAME,
+        legendLong: FUT_INDEX_LEGEND_LONG,
+        imgLabel: FUT_INDEX_IMG_LABEL,
+        note: FUT_INDEX_NOTE,
+      }
+    : { legend: FUT_LEGEND, legendLong: FUT_LEGEND_LONG, imgLabel: FUT_IMG_LABEL, note: FUT_NOTE };
+}
 
 // ---------------------------------------------------------------- EMA の 3 本（#206）
 

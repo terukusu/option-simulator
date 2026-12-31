@@ -13,8 +13,10 @@ import { DEFAULT_MARGIN_PREFS } from '../../ui/prefs';
 import { type Action, initialState, reduce } from '../../ui/state';
 import { aiEnvFromState } from '../../ui/view/aiContext';
 import {
+  AI_TOOL_LABEL,
   AI_TOOL_NAMES,
   type AiToolEnv,
+  aiToolTitle,
   GRID_DX_PCT,
   GRID_IV_PT,
   isToolError,
@@ -639,5 +641,20 @@ describe('保有の値（#302 AC15）: position_summary の pnl_now_yen・unreal
     const held = run({ ...env, held: { active: true, others: 0 } }, 'position_summary');
     expect(typeof held.pnl_now_yen).toBe('number');
     expect('unrealized_yen' in held).toBe(false);
+  });
+});
+
+describe('#451: テクニカルのカードの見出し（指数の足）', () => {
+  const frames = { params: { rsi: 14 }, frames: [] };
+  it('結果が instrument: "index" → 「テクニカル（日経225 の値）」、future（キー無し）→ 「テクニカル（先物）」', () => {
+    expect(toolCard('technicals', {}, { ...frames, instrument: 'index' }, 'ok').title).toBe(
+      'テクニカル（日経225 の値）',
+    );
+    expect(toolCard('technicals', {}, frames, 'ok').title).toBe('テクニカル（先物）');
+    expect(aiToolTitle('technicals', { instrument: 'index' })).toBe('テクニカル（日経225 の値）');
+    expect(aiToolTitle('technicals', null)).toBe(AI_TOOL_LABEL.technicals);
+    // ほかのツールは instrument を見ない
+    expect(aiToolTitle('iv_stats', { instrument: 'index' })).toBe(AI_TOOL_LABEL.iv_stats);
+    expect(aiToolTitle('unknown_tool', {})).toBe('unknown_tool');
   });
 });

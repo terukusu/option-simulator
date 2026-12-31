@@ -310,3 +310,41 @@ describe('期間（#205）: 段とツールが同じ期間を使う', () => {
     expect(techParamsOf({ ...data, params: p })).toEqual(p);
   });
 });
+
+describe('#451: 指数の足（instrument: index。ADR-0016 決定 3・8）', () => {
+  // biome-ignore lint/suspicious/noExplicitAny: 結果の JSON を添字で読む
+  const runOn = (d: typeof data, input: Record<string, unknown> = {}): any =>
+    technicalsTool(d, input);
+
+  it('限月が替わる同じ足で、future は rolls_excluded ≥ 1・index は 0（限月をまたぐ窓を除かない）', () => {
+    const fut = runOn(data, { timeframes: ['weekly', 'daily', '4h'] });
+    const idx = runOn({ ...data, instrument: 'index' }, { timeframes: ['weekly', 'daily', '4h'] });
+    expect(fut.frames[0].base_rates.all.rolls_excluded).toBeGreaterThan(0);
+    for (const f of idx.frames) {
+      for (const r of Object.values(f.base_rates) as { rolls_excluded: number }[]) {
+        expect(r.rolls_excluded).toBe(0);
+      }
+    }
+    expect(idx.frames[0].base_rates.all.n).toBeGreaterThan(fut.frames[0].base_rates.all.n);
+    // 指標の値は同じ（基準率の窓の選び方だけが違う）
+    expect(idx.frames[0].rsi.rsi).toBe(fut.frames[0].rsi.rsi);
+  });
+
+  it('index のとき結果の上の階層に instrument: "index"、future（キー無し・"future"）は今の結果と同じ（キー無し）', () => {
+    const idx = runOn({ ...data, instrument: 'index' });
+    expect(idx.instrument).toBe('index');
+    const plain = runOn(data);
+    expect('instrument' in plain).toBe(false);
+    expect(runOn({ ...data, instrument: 'future' })).toEqual(plain);
+  });
+
+  it('techFrame の末尾の instrument（既定 future）', () => {
+    const bars = techBars(data, 'weekly');
+    // biome-ignore lint/suspicious/noExplicitAny: 結果の JSON を添字で読む
+    const a: any = techFrame(bars, 'weekly', ['rsi'], 4);
+    // biome-ignore lint/suspicious/noExplicitAny: 結果の JSON を添字で読む
+    const b: any = techFrame(bars, 'weekly', ['rsi'], 4, DEFAULT_TECH_PARAMS, undefined, 'index');
+    expect(a.base_rates.all.rolls_excluded).toBeGreaterThan(0);
+    expect(b.base_rates.all.rolls_excluded).toBe(0);
+  });
+});

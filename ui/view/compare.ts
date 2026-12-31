@@ -17,14 +17,14 @@
  *   共有）も入れた N 個の口の和集合（cmpAxis の第 3 引数）。銘柄固有の板・足の並び・確定前・操作は ui/view/compareOpt.ts
  */
 
-import type { OptBar } from '../../data';
+import type { FutInstrument, OptBar } from '../../data';
 import type { OptionType } from '../../model';
 import { weekStart } from '../../model/bars';
 import { ema, sma } from '../../model/technicals';
 import type { Domain } from '../chart/scale';
 import { linear, niceTicks, padDomain } from '../chart/scale';
 import { DASH, fmtNum } from './format';
-import { fmtYen } from './futHistory';
+import { fmtYen, INDEX_BARS_NAME } from './futHistory';
 import { HV_DEFAULT_WINDOW, HV_WINDOWS, type HvDay, type HvWindow, hvForBars } from './hvSeries';
 import {
   fmtIvPt,
@@ -236,6 +236,14 @@ function pickOf(s: CmpSpec): CmpPick {
 }
 
 const KIND_NAME = { iv: 'IV', fut: '先物' } as const;
+
+/**
+ * 先物の口の系列の基の名前（#451）: 応答が指数の足（instrument = index）なら「日経225 の値」、先物なら「先物」。
+ * キー・単位・色は替えない（端末の保存の形はそのまま）
+ */
+export function cmpFutName(instrument: FutInstrument): string {
+  return instrument === 'index' ? INDEX_BARS_NAME : KIND_NAME.fut;
+}
 const TYPE_MARK: Readonly<Record<OptionType, string>> = { call: 'C', put: 'P' };
 
 /**
@@ -257,7 +265,7 @@ export function cmpPickKey(p: CmpPick): string {
  * 名前（全文と縮めた形。例 先物 安 SMA200 / 先物 安 S200。銘柄は 12月限 30,000P 安 SMA200 / 30,000P 安 S200・
  * 12月限 28,000C IV EMA20 / 28,000C IV E20 = 縮めた形は限月を落とす）
  */
-function namesOf(p: CmpPick): { name: string; short: string } {
+function namesOf(p: CmpPick, futName: string): { name: string; short: string } {
   const f = p.kind !== 'hv' && p.f ? ` ${CMP_FIELD_TEXT[p.f]}` : '';
   const ma = p.ma ? ` ${p.ma === 'sma' ? 'SMA' : 'EMA'}${p.p}` : '';
   const ms = p.ma ? ` ${p.ma === 'sma' ? 'S' : 'E'}${p.p}` : '';
@@ -266,7 +274,7 @@ function namesOf(p: CmpPick): { name: string; short: string } {
     const body = `${fmtNum(p.k)}${TYPE_MARK[p.type]}${p.v === 'iv' ? ' IV' : ''}${f}`;
     return { name: `${m}月限 ${body}${ma}`, short: `${body}${ms}` };
   }
-  const base = p.kind === 'hv' ? `HV${p.n}` : KIND_NAME[p.kind];
+  const base = p.kind === 'hv' ? `HV${p.n}` : p.kind === 'fut' ? futName : KIND_NAME[p.kind];
   return { name: `${base}${f}${ma}`, short: `${base}${f}${ms}` };
 }
 
@@ -275,10 +283,13 @@ export function cmpOptBaseName(t: { ltd: string; k: number; type: OptionType }):
   return `${Number(t.ltd.slice(5, 7))}月限 ${fmtNum(t.k)}${TYPE_MARK[t.type]}`;
 }
 
-/** 選んだ系列の定義（thin = 同じ種類の 2 本目。cmpDefs が数える） */
-export function cmpDef(p: CmpPick, thin = false): CmpSeriesDef {
+/**
+ * 選んだ系列の定義（thin = 同じ種類の 2 本目。cmpDefs が数える。futName = 先物の口の基の名前 = cmpFutName。名前だけに
+ * 効く）
+ */
+export function cmpDef(p: CmpPick, thin = false, futName: string = KIND_NAME.fut): CmpSeriesDef {
   const s = specOf(p);
-  const { name, short } = namesOf(p);
+  const { name, short } = namesOf(p, futName);
   const common = {
     key: cmpPickKey(p),
     name,
@@ -296,12 +307,12 @@ export function cmpDef(p: CmpPick, thin = false): CmpSeriesDef {
   return { kind: 'hv', unit: '%', cls: 'hv', n: p.n, ...common };
 }
 
-export function cmpDefs(ps: readonly CmpPick[]): CmpSeriesDef[] {
+export function cmpDefs(ps: readonly CmpPick[], futName: string = KIND_NAME.fut): CmpSeriesDef[] {
   const seen = new Set<CmpKind>();
   return ps.map((p) => {
     const thin = seen.has(p.kind);
     seen.add(p.kind);
-    return cmpDef(p, thin);
+    return cmpDef(p, thin, futName);
   });
 }
 
@@ -580,6 +591,18 @@ export function cmpReadoutDense(defs: readonly CmpSeriesDef[]): boolean {
   return (
     defs.filter((d) => d.f !== 'c' || d.ma !== null || d.kind === 'opt').length >= CMP_DENSE_MIN
   );
+}
+
+/**
+ * 読み取りの行で、もっと狭い段（パネルの幅 < 350px = タブレット 768px の IV のパネル）では先物の系列を色の見本と値だけにするか
+ * （#451。ほかの系列の名前は残す。CSS の .cmp-ro.long .k.fut）: 先物の口が指数の足（名前「日経225 の値」が「先物」より長い）で
+ * 先物の系列があるとき。スマホ 360px・PC の市場の列（≥ 350px）は縮めた名前のまま
+ */
+export function cmpReadoutLongName(
+  defs: readonly CmpSeriesDef[],
+  instrument: FutInstrument,
+): boolean {
+  return instrument === 'index' && defs.some((d) => d.kind === 'fut');
 }
 
 /**
