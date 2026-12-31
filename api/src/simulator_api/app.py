@@ -7,7 +7,8 @@
   だけ。atm_daily.py。#152）。パラメータは読まない
 - GET /api/future_bars?tf=<1m|1h|1d>[&start=&end=]: 先物推移（future_price_latest の現在値の足と限月。future_bars.py。
   要求・Cache-Control は /api/atm_iv と同じ。#190）。DATA_SOURCE_BARS=hyperliquid は公開の取得元の日経225 の値の足
-  （instrument: "index" 付き。index_bars.py・hyperliquid.py。#449）
+  （instrument: "index" 付き。index_bars.py・hyperliquid.py。#449）。DATA_SOURCE_BARS=dukascopy も同じ形
+  （dukascopy.py。#450）
 - GET /api/option_bars?ltd=<YYYY-MM-DD>&k=<整数>&type=<call|put>&tf=<1h|1d>: 銘柄の推移（表 option_price_hourly の
   1 時間足と日足。option_bars.py。#319）。4 つとも必須
 - GET /api/jscc_scenarios?date=<YYYY-MM-DD>&i=<銘柄>…: 基準日の JSCC の VaR パラメータ（要求の銘柄のシナリオの値・並び・
@@ -125,7 +126,7 @@ def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None 
     """runner: (name, params) -> rows（省略時は設定の BigQuery）。clock: 現在時刻、monotonic: 単調時計（テスト用）。
     cfg: 設定（省略時は環境変数）。ai_cfg: AI の設定（省略時は環境変数）。ai_gateway: 送信先、
     ai_store: 日の計上の置き場所、ai_registry: ツールの登録（テスト用。省略時は設定から）。index_open: 指数の足の送信
-    （DATA_SOURCE_BARS=hyperliquid。http_out.default_open と同じ形の偽物。テスト用。省略時は本物）"""
+    （DATA_SOURCE_BARS=hyperliquid / dukascopy。http_out.default_open と同じ形の偽物。テスト用。省略時は本物）"""
     app = Flask(__name__, static_folder=None)
     if cfg is None:
         cfg = st.from_env()

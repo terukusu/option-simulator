@@ -199,4 +199,99 @@ def test_index_bars_without_gcp():
 
 def test_index_bar_kinds_are_bars_kinds():
     assert set(st.INDEX_BAR_KINDS) <= set(st.DOMAIN_KINDS["bars"]) - {"bigquery", "none"}
-    assert st.DOMAIN_KINDS["bars"] == ("bigquery", "hyperliquid", "none")
+    assert st.DOMAIN_KINDS["bars"] == ("bigquery", "hyperliquid", "dukascopy", "none")
+    assert st.INDEX_BAR_KINDS == ("hyperliquid", "dukascopy")
+
+
+# ---- dukascopy（#450・ADR-0016 決定 4・7） ----
+
+FAKE_KEY = "AKIAIOSFODNN7EXAMPLE"  # AWS の文書の架空の鍵
+FAKE_SECRET = "Fake0Secret0Value/For0Tests0Only0000000x"  # 架空の秘密
+FAKE_TOKEN = "FakeSessionToken0For0Tests0Only0000000000"  # 架空のセッショントークン
+NO_GCP = {"DATA_SOURCE": "file", "CHAIN_FILE": "../fixtures/synthetic/latest.json",
+          "DATA_SOURCE_CALENDAR": "file", "CALENDAR_FILE": "../data/calendar/calendar.json",
+          "DATA_SOURCE_BARS": "dukascopy"}
+NEEDS_AWS = "DATA_SOURCE_BARS=dukascopy には AWS_ACCESS_KEY_ID と AWS_SECRET_ACCESS_KEY が必要"
+
+
+def test_dukascopy_without_gcp():
+    cfg = st.from_env({**NO_GCP, "AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET})
+    assert cfg.project == ""
+    assert cfg.sources()["bars"] == "dukascopy"
+    assert cfg.aws_credentials.access_key_id == FAKE_KEY
+    assert cfg.aws_credentials.secret_access_key == FAKE_SECRET
+    assert cfg.aws_credentials.session_token is None  # 任意
+    with_token = st.from_env({**NO_GCP, "AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET,
+                              "AWS_SESSION_TOKEN": FAKE_TOKEN})
+    assert with_token.aws_credentials.session_token == FAKE_TOKEN
+    # 空の AWS_SESSION_TOKEN は無いのと同じ
+    empty = st.from_env({**NO_GCP, "AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET,
+                         "AWS_SESSION_TOKEN": ""})
+    assert empty.aws_credentials.session_token is None
+
+
+@pytest.mark.parametrize("aws", [
+    {},
+    {"AWS_ACCESS_KEY_ID": FAKE_KEY},
+    {"AWS_SECRET_ACCESS_KEY": FAKE_SECRET},
+    {"AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": FAKE_SECRET},
+    {"AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": ""},
+    {"AWS_SESSION_TOKEN": FAKE_TOKEN},
+    {"AWS_PROFILE": "example-profile"},  # ~/.aws を読まない
+    {"AWS_PROFILE": "example-profile", "AWS_DEFAULT_PROFILE": "example-profile"},
+])
+def test_dukascopy_needs_aws_env(aws):
+    with pytest.raises(ValueError) as e:
+        st.from_env({**NO_GCP, **aws})
+    assert str(e.value) == NEEDS_AWS
+
+
+def test_dukascopy_does_not_read_aws_files(tmp_path, monkeypatch):
+    # 本物の資格情報ファイルの形のものを置いても読まない（環境変数の 3 つだけ）
+    (tmp_path / ".aws").mkdir()
+    (tmp_path / ".aws" / "credentials").write_text(
+        f"[default]\naws_access_key_id = {FAKE_KEY}\naws_secret_access_key = {FAKE_SECRET}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / ".aws" / "credentials"))
+    with pytest.raises(ValueError) as e:
+        st.from_env(dict(NO_GCP))
+    assert str(e.value) == NEEDS_AWS
+
+
+@pytest.mark.parametrize("key,value", [
+    ("AWS_ACCESS_KEY_ID", "AKIA EXAMPLE"), ("AWS_ACCESS_KEY_ID", "AKIA\nX-Evil: 1"),
+    ("AWS_SECRET_ACCESS_KEY", "secret\twith tab"), ("AWS_SECRET_ACCESS_KEY", "秘密"),
+    ("AWS_SESSION_TOKEN", "token\r\nX-Evil: 1"), ("AWS_SESSION_TOKEN", "tok en"),
+])
+def test_dukascopy_values_are_visible_ascii(key, value):
+    environ = {**NO_GCP, "AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET, key: value}
+    with pytest.raises(ValueError) as e:
+        st.from_env(environ)
+    msg = str(e.value)
+    assert msg == "AWS_ACCESS_KEY_ID・AWS_SECRET_ACCESS_KEY・AWS_SESSION_TOKEN は空白を含まない ASCII の文字"
+    assert value not in msg
+
+
+def test_dukascopy_needs_calendar():
+    aws = {"AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET}
+    want = "DATA_SOURCE_BARS=dukascopy には取引カレンダー（DATA_SOURCE_CALENDAR=bigquery / file）が必要"
+    assert want == INDEX_NEEDS_CALENDAR.replace("hyperliquid", "dukascopy")  # hyperliquid と同じ文
+    for environ in ({"GCP_PROJECT": "example-project", "DATA_SOURCE_CALENDAR": "none", "DATA_SOURCE_BARS": "dukascopy"},
+                    {"DATA_SOURCE": "file", "CHAIN_FILE": "/x/c.json", "DATA_SOURCE_BARS": "dukascopy"}):
+        with pytest.raises(ValueError) as e:
+            st.from_env({**environ, **aws})
+        assert str(e.value) == want
+
+
+def test_aws_env_is_read_only_for_dukascopy():
+    aws = {"AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET}
+    assert st.from_env(env(**aws)).aws_credentials is None
+    assert st.from_env({**NO_GCP, "DATA_SOURCE_BARS": "hyperliquid", **aws}).aws_credentials is None
+
+
+def test_dukascopy_secrets_not_in_repr():
+    cfg = st.from_env({**NO_GCP, "AWS_ACCESS_KEY_ID": FAKE_KEY, "AWS_SECRET_ACCESS_KEY": FAKE_SECRET,
+                       "AWS_SESSION_TOKEN": FAKE_TOKEN})
+    text = repr(cfg) + str(cfg) + repr(cfg.aws_credentials)
+    for v in (FAKE_KEY, FAKE_SECRET, FAKE_TOKEN):
+        assert v not in text

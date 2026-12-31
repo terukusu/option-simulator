@@ -108,8 +108,9 @@ class HyperliquidFetcher:
     def step_seconds(self, tf: str) -> int:
         return STEP_SECONDS[INTERVALS[tf]]
 
-    def fetch(self, tf: str, start: datetime, end: datetime) -> list[dict]:
-        """[start, end)（aware）の足。失敗は http_out.OutboundError"""
+    def fetch(self, tf: str, start: datetime, end: datetime, cal=None) -> list[dict]:
+        """[start, end)（aware）の足。cal（取引カレンダー）は受けて使わない（Dukascopy と同じ口）。失敗は
+        http_out.OutboundError"""
         interval = INTERVALS[tf]
         start_ms, end_ms = _ms(start), _ms(end)
         raw = http_out.post_json(self.open_fn, URL, request_body(COIN, interval, start_ms, end_ms),

@@ -309,6 +309,11 @@ GCP_PROJECT=<PROJECT_ID> uv run --locked flask --app simulator_api.app run -p 80
 DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json uv run --locked flask --app simulator_api.app run -p 8080  # GCP なし
 DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
   DATA_SOURCE_BARS=hyperliquid uv run --locked flask --app simulator_api.app run -p 8080  # GCP なし。日経225 の値の足を Hyperliquid の公開 API から
+# 長い過去の日経225 の値の足を Dukascopy の公式の S3（Requester Pays。費用は使う人の AWS アカウント持ち）から。
+# 資格情報は環境変数 AWS_ACCESS_KEY_ID・AWS_SECRET_ACCESS_KEY（・AWS_SESSION_TOKEN）だけを読む（~/.aws は読まない）
+eval "$(aws configure export-credentials --profile <名前> --format env)"  # SSO などのプロファイルの人
+DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
+  DATA_SOURCE_BARS=dukascopy uv run --locked flask --app simulator_api.app run -p 8080
 ```
 
 `npm run dev` は `/api` を `127.0.0.1:8080`（手元の Flask）へ渡す（Vite の `server.proxy`）。

@@ -100,7 +100,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 - `none` = その領域の供給元が無い。板・カレンダー・IV 推移・日次の値・足は 503 `{"error":"unavailable"}`（ログの理由の符号 `no_source`）、JSCC 2 本は 200 の `{status: "unavailable", reason: "no_source"}`、清算値の板は 503。画面は欠けた領域を「読めない」・概算にして止まらない（板の `none` は #411 の板なしの手入力で始められる）
 - 過去データ（`iv`・`daily`・`bars`）と `jscc` の取れる値は `bigquery` / `none` だけ（`file` は作らない。`docs/design.md` 13.1 の K25・K18）。optionchan 以外のデータを使うなら、契約の表（過去データは 8.4、JSCC は 7.7）を BigQuery に用意する。例外は `bars` の公開の取得元の値 `hyperliquid`・`dukascopy`（先物推移だけ。3.2）
-- 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`、bars `hyperliquid` / `dukascopy` → calendar が `none` でない、bars `dukascopy` → `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`（calendar の検証は #449 で実装、`dukascopy` の実装は #450）。エラーの文は許される値を並べる（入力値は入れない）
+- 起動時の検証: 領域ごとの未知の値、`GCP_PROJECT` は **どれかの領域が `bigquery` のときだけ** 必須、chain `file` → `CHAIN_FILE`、chain `quotes` → `QUOTES_FILE` と `CALENDAR_FILE`、calendar `file` → `CALENDAR_FILE`、bars `hyperliquid` / `dukascopy` → calendar が `none` でない、bars `dukascopy` → `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`（空でない。3 つとも空白を含まない ASCII。calendar の検証は #449、`dukascopy` は #450 で実装）。エラーの文は許される値を並べる（入力値は入れない）
 - 組み立て（`sources.build`）: 領域の上書きが無ければ今の `BUILDERS[DATA_SOURCE]`、あれば `Composite`（領域 → 値 → 部品の表 `sources.PARTS`。9 関数をそれぞれの領域の部品に渡すだけ）。`bigquery` の領域が複数あっても `BigQueryRunner`・`ChainService` は 1 つを共有する（キャッシュ・single-flight・`MAX_BYTES_BILLED` もそのまま）。各領域の中で使う取引カレンダーは今のまま（`bigquery` の板・IV 推移・足・清算値の板は BigQuery のカレンダー、`quotes` の板は `CALENDAR_FILE`）
 - 名乗り `GET /api/sources`: `{"schema_version": 1, "domains": {"chain": {"kind": "bigquery", "since": null}, …, "jscc": {"kind": "bigquery", "since": "2026-11-16"}}}`。`kind` = 領域の値、`since` = 取れる期間の始まり（`bigquery` のときだけ、要求できる範囲の下限の定数。データの実際の始まりではない。他は null）。BigQuery を呼ばない固定の本文、`Cache-Control: no-cache`。いつの値か（as-of）は各エンドポイントの今の項目（板 `snapshot_at`・カレンダー `version_at`・IV 推移と足 `last_at`・日次の値 `days` の最後・JSCC `business_date`）から取る
 - 例（手元）: 板は自分の気配の一覧、JSCC と過去データは BigQuery = `DATA_SOURCE_CHAIN=quotes QUOTES_FILE=… CALENDAR_FILE=… GCP_PROJECT=…`（他の領域は既定の `bigquery`）
@@ -109,7 +109,7 @@ AI（ツール・文脈。docs/design.md 14 章）は上の欠けうる項目を
 
 ### 3.2 公開の取得元の足（#448・[ADR-0016](adr-0016-index-bars-public-sources.md)）
 
-optionchan を持たない人のために、領域 `bars` の `future_bars`（先物推移・比較の先物・テクニカル・AI の `technicals`）を **公開の取得元**（申し込み・契約なしで誰でも同じ条件で取れる取得元。`docs/design.md` 13.1 の K26）の日経225 の値（指数の足）から作れる。hyperliquid は #449 で実装、dukascopy は #450・画面は #451。本番の `bars` は `bigquery` のまま。
+optionchan を持たない人のために、領域 `bars` の `future_bars`（先物推移・比較の先物・テクニカル・AI の `technicals`）を **公開の取得元**（申し込み・契約なしで誰でも同じ条件で取れる取得元。`docs/design.md` 13.1 の K26）の日経225 の値（指数の足）から作れる。hyperliquid は #449、dukascopy は #450 で実装、画面は #451。本番の `bars` は `bigquery` のまま。
 
 | 値（`DATA_SOURCE_BARS`） | 取得元 | 記号 | 要るもの |
 |---|---|---|---|
@@ -120,9 +120,9 @@ optionchan を持たない人のために、領域 `bars` の `future_bars`（�
 - 取引時間の外の足: 足の区間が先物の立会の窓（日中 8:45〜15:40・夜間 17:00〜翌 5:55。取引日だけ）に重ならない足は捨てる。1h 以上の端の足は窓の外の値動きを含む。取引カレンダーが要るので calendar が `none` の組では起動しない
 - 1d: Hyperliquid は 4 時間足（境が 17:00 の取引日の境に揃う）、Dukascopy は 1 時間足を、今の bigquery と同じ取引日（17:00 の境）に束ねる。Hyperliquid の日足は終が 17:00 直前の値で、高安に寄り前・引け後の値動きを含みうる
 - さかのぼれる範囲: Hyperliquid は足の長さごとに直近 約 5,000 本（1m 約 3.4 日・1h 約 208 日・1d 約 833 日）。1d の約 833 日は API の本数の上限で、`xyz:JP225` のデータの始まりは 2026-04 の前半（2026-12-31 の実測。#449）。それより前は 200 の空の足（長い過去は `dukascopy`）。範囲の外は 200 の空の足。右端は Hyperliquid がほぼ今、Dukascopy が最大 約 1 日半遅れ（`last_at` で分かる）。`/api/sources` の `since` は null
-- 通信: 固定の接続先・転送を追わない・環境のプロキシを使わない・締め切り・大きさと同時の数の上限・自動の再試行なし・依存パッケージなし（Dukascopy の署名は標準ライブラリの SigV4）。失敗は 503。外へ出すのは記号・足の長さ・期間だけ
-- 設定の例（GCP なし。`api/README.md` と同じく `api/` で起動）: `DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json DATA_SOURCE_BARS=hyperliquid`（API のイメージには同梱のカレンダーが入っていないので `CALENDAR_FILE` を渡す）
-- 先物との差: 指数の値は先物そのものではない。別のプロジェクトでの実測（Hyperliquid と期近の先物の 1 時間足の終値 1,082 本）で差の絶対値は中央値 0.14%・95% 点 0.32%・最大 0.85%。Dukascopy は未測。差は補正しない
+- 通信: 固定の接続先・転送を追わない・環境のプロキシを使わない・締め切り・大きさと同時の数の上限・自動の再試行なし・依存パッケージなし（Dukascopy の署名は標準ライブラリの SigV4）。失敗は 503。外へ出すのは記号・足の長さ・期間だけ（Dukascopy はファイルのパス = 記号と UTC の日付だけ。無いファイル（404）はその日・月を穴にし、1 回 80 ファイル・UTC の 1 日 2,000 ファイルを超える要求は送らずに 503）
+- 設定の例（GCP なし。`api/README.md` と同じく `api/` で起動）: `DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json DATA_SOURCE_BARS=hyperliquid`（API のイメージには同梱のカレンダーが入っていないので `CALENDAR_FILE` を渡す）。`dukascopy` は同じ設定の `DATA_SOURCE_BARS=dukascopy` に AWS の資格情報の環境変数を足す（SSO の人は `eval "$(aws configure export-credentials --profile <名前> --format env)"`）
+- 先物との差: 指数の値は先物そのものではない。別のプロジェクトでの実測（Hyperliquid と期近の先物の 1 時間足の終値 1,082 本）で差の絶対値は中央値 0.14%・95% 点 0.32%・最大 0.85%。Dukascopy は先物と比べていない（Hyperliquid の 1 時間足の終値との比 − 1 は 843 本で −0.44%〜+0.30%。#450）。差は補正しない
 - 利用条件は扱わない（冒頭の 1 文のとおり。使う人が確かめて設定する）。既定（何も設定しない）では外へつながない
 
 ## 4. 中立の気配の一覧（`DATA_SOURCE=quotes`。形式のバージョン 1）

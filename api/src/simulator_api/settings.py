@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import time
 from pathlib import Path
 
+from .aws_sigv4 import AwsCredentials
+
 # BigQuery のプロジェクト ID / データセット名として許す形（SQL の識別子に埋めるので厳密に検査する）
 # ドメイン付きのプロジェクト ID（example.com:my-project）も受け付ける。バッククォート・空白・ドットの連続等は拒否
 _PROJECT_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*:)?"
@@ -309,12 +311,16 @@ DOMAIN_KINDS: dict[str, tuple[str, ...]] = {
     "calendar": ("bigquery", "file", "none"),
     "iv": ("bigquery", "none"),
     "daily": ("bigquery", "none"),
-    "bars": ("bigquery", "hyperliquid", "none"),
+    "bars": ("bigquery", "hyperliquid", "dukascopy", "none"),
     "jscc": ("bigquery", "none"),
 }
 # 足の領域の指数の足（公開の取得元の日経225 の値。#449・docs/adr-0016-index-bars-public-sources.md）。取引時間の窓・
 # 取引日・限月に取引カレンダーが要るので、calendar の領域が none なら起動時に止める
-INDEX_BAR_KINDS = ("hyperliquid",)
+INDEX_BAR_KINDS = ("hyperliquid", "dukascopy")
+# dukascopy（#450・ADR-0016 決定 7）の資格情報: 環境変数の 3 つだけ（~/.aws・AWS_PROFILE・SSO のキャッシュ・
+# インスタンスのメタデータは読まない）。ヘッダに入れるので見える ASCII（空白・改行なし）だけを受け付ける
+AWS_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+_AWS_VALUE_RE = re.compile(r"[!-~]+")
 # DATA_SOURCE の値 → 6 領域の値（領域の環境変数が無いときの既定。今の DATA_SOURCE と同じ応答になる対応）
 LEGACY_DOMAINS: dict[str, dict[str, str]] = {
     "bigquery": dict.fromkeys(DOMAINS, "bigquery"),
@@ -346,6 +352,8 @@ class Settings:
     static_dir: Path | None = None
     # 領域ごとの上書き（(領域, 値) の組。DATA_SOURCE_<領域>。#412）。無い領域は DATA_SOURCE の対応表の値
     domain_overrides: tuple[tuple[str, str], ...] = ()
+    # DATA_SOURCE_BARS=dukascopy の AWS の資格情報（repr・ログ・例外の文・/api/sources に出さない）
+    aws_credentials: AwsCredentials | None = field(default=None, repr=False)
 
     def sources(self) -> dict[str, str]:
         """6 領域の値（DOMAINS の順）。DATA_SOURCE の対応表（LEGACY_DOMAINS）に上書きを重ねる"""
@@ -385,6 +393,14 @@ class Settings:
             # 値は許される値の表から来たもの（入力値の反射ではない）
             raise ValueError(f"DATA_SOURCE_BARS={src['bars']} には取引カレンダー"
                              "（DATA_SOURCE_CALENDAR=bigquery / file）が必要")
+        if src["bars"] == "dukascopy":
+            c = self.aws_credentials
+            if c is None or not c.access_key_id or not c.secret_access_key:
+                raise ValueError("DATA_SOURCE_BARS=dukascopy には AWS_ACCESS_KEY_ID と AWS_SECRET_ACCESS_KEY が必要")
+            values = (c.access_key_id, c.secret_access_key, *((c.session_token,) if c.session_token else ()))
+            if not all(isinstance(v, str) and _AWS_VALUE_RE.fullmatch(v) for v in values):
+                raise ValueError("AWS_ACCESS_KEY_ID・AWS_SECRET_ACCESS_KEY・AWS_SESSION_TOKEN は"
+                                 "空白を含まない ASCII の文字")
 
 
 def from_env(env=None) -> Settings:
@@ -398,6 +414,10 @@ def from_env(env=None) -> Settings:
     if overrides:
         kwargs["domain_overrides"] = overrides
     resolved = {**LEGACY_DOMAINS[source], **dict(overrides)}
+    if resolved["bars"] == "dukascopy":
+        key, secret, token = (env.get(k) or "" for k in AWS_ENV)
+        if key and secret:
+            kwargs["aws_credentials"] = AwsCredentials(key, secret, token or None)
     if "bigquery" in resolved.values():
         project = env.get("GCP_PROJECT", "")
         if not project:
