@@ -27,6 +27,7 @@ import {
   cmpDefs,
   cmpFailedText,
   cmpFollowViewport,
+  cmpFutName,
   cmpHvN,
   cmpHvWindows,
   cmpLines,
@@ -34,6 +35,7 @@ import {
   cmpPickKey,
   cmpReadout,
   cmpReadoutDense,
+  cmpReadoutLongName,
   cmpReadPicks,
   cmpRemoveAt,
   cmpSeriesViewport,
@@ -1381,5 +1383,49 @@ describe('#439 レビュー N8 / #440 レビュー B1: 読み込み中の値の�
     expect(m).not.toBeNull();
     expect(m?.[1]).toContain('color: var(--ink-3)');
     expect(m?.[1]).toContain('font-family: var(--font)');
+  });
+});
+
+describe('#451: 先物の口が指数の足（日経225 の値）のときの系列名', () => {
+  const pick: CmpPick = { kind: 'fut', ma: 'ema', p: 20 };
+  it('index → 「日経225 の値」（全文と縮めた形・EMA20 付き）。キー・単位・色は同じ', () => {
+    const fut = cmpDef(pick, false);
+    const idx = cmpDef(pick, false, cmpFutName('index'));
+    expect(cmpFutName('index')).toBe('日経225 の値');
+    expect(idx.name).toBe('日経225 の値 EMA20');
+    expect(idx.short).toBe('日経225 の値 E20');
+    expect({ ...idx, name: fut.name, short: fut.short }).toEqual(fut);
+    expect(cmpDef({ kind: 'fut' }, false, cmpFutName('index')).name).toBe('日経225 の値');
+  });
+
+  it('future → 「先物」（今と同じ）。cmpDefs も名前だけ替える', () => {
+    expect(cmpFutName('future')).toBe('先物');
+    expect(cmpDef(pick, false, cmpFutName('future'))).toEqual(cmpDef(pick));
+    expect(cmpDef(pick).name).toBe('先物 EMA20');
+    expect(cmpDef(pick).short).toBe('先物 E20');
+    const ps: CmpPick[] = [{ kind: 'iv' }, { kind: 'fut' }, pick, { kind: 'hv', n: 20 }];
+    const plain = cmpDefs(ps);
+    const idx = cmpDefs(ps, cmpFutName('index'));
+    expect(idx.map((d) => d.name)).toEqual(['IV', '日経225 の値', '日経225 の値 EMA20', 'HV20']);
+    expect(idx.map((d) => [d.key, d.unit, d.cls, d.thin])).toEqual(
+      plain.map((d) => [d.key, d.unit, d.cls, d.thin]),
+    );
+    expect(cmpDefs(ps, cmpFutName('future'))).toEqual(plain);
+  });
+});
+
+describe('#451: 指数の足の名前は長いので、もっと狭い段（< 350px）でも色の見本と値だけ', () => {
+  const all3 = cmpDefs(
+    [{ kind: 'iv' }, { kind: 'hv', n: 20 }, { kind: 'fut' }],
+    cmpFutName('index'),
+  );
+  it('先物の口が index で先物の系列があるときだけ', () => {
+    expect(cmpReadoutLongName(all3, 'index')).toBe(true);
+    expect(cmpReadoutLongName(all3, 'future')).toBe(false);
+    expect(cmpReadoutLongName(cmpDefs([{ kind: 'iv' }, { kind: 'hv', n: 20 }]), 'index')).toBe(
+      false,
+    );
+    // < 520px の dense の規則は変えない（指数の足でも 3 本の終値だけなら dense ではない）
+    expect(cmpReadoutDense(all3)).toBe(false);
   });
 });

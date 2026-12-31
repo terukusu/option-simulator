@@ -860,3 +860,79 @@ describe('#436: 週足・月足の続けて読む', () => {
     expect(after.request?.side).toBe('left');
   });
 });
+
+describe('#451: 足の銘柄（instrument。先物推移の口だけ。ADR-0016 決定 3）', () => {
+  const left = { start: RIGHT_START - 60 * DAY, end: RIGHT_START };
+  const leftData = (over: Partial<{ instrument: 'future' | 'index' }> = {}) => ({
+    ...ivData('1h', hourly(left.start, left.end), { ...left }),
+    ...over,
+  });
+
+  it('初めは future。右端の応答に instrument が無ければ future のまま', () => {
+    expect(INITIAL_IV_LOAD.instrument).toBe('future');
+    expect(openedHour().state.instrument).toBe('future');
+  });
+
+  it('右端が future・左の追加が index → index。その後の右の refresh（キー無し）・足の切替でも index のまま', () => {
+    const o = openedHour();
+    const a = run([{ type: 'edge', nudge: 1, left: true, right: false }], o.state);
+    const req = a.requests[0] as IvRequest;
+    expect(req.side).toBe('left');
+    const b = run(
+      [{ type: 'loaded', id: req.id, data: leftData({ instrument: 'index' }) }],
+      a.state,
+    );
+    expect(b.state.instrument).toBe('index');
+    const c = run([{ type: 'refresh' }], b.state);
+    const ref = c.requests[0] as IvRequest;
+    const d = run(
+      [
+        {
+          type: 'loaded',
+          id: ref.id,
+          data: ivData('1h', hourly(RIGHT_START, NOW), { start: RIGHT_START, end: NOW }),
+        },
+        { type: 'setTf', tf: '1d' },
+      ],
+      c.state,
+    );
+    expect(d.state.instrument).toBe('index');
+  });
+
+  it('足の違う応答（失敗にする）・id の違う応答・世代の違う応答（捨てる）・失敗では変わらない', () => {
+    const o = run([{ type: 'open' }]);
+    const req = o.requests[0] as IvRequest;
+    const wrongTf = run(
+      [{ type: 'loaded', id: req.id, data: { ...ivData('1d', dayBars), instrument: 'index' } }],
+      o.state,
+    );
+    expect(wrongTf.state.instrument).toBe('future');
+    const wrongId = run(
+      [
+        {
+          type: 'loaded',
+          id: req.id + 100,
+          data: { ...ivData('1h', hourBars), instrument: 'index' },
+        },
+      ],
+      o.state,
+    );
+    expect(wrongId.state.instrument).toBe('future');
+    const oldGen = run(
+      [{ type: 'loaded', id: req.id, data: { ...ivData('1h', hourBars), instrument: 'index' } }],
+      { ...o.state, gen: o.state.gen + 1 },
+    );
+    expect(ivLoadView(oldGen.state).entry).toBeNull();
+    expect(oldGen.state.instrument).toBe('future');
+    const failed = run([{ type: 'failed', id: req.id }], o.state);
+    expect(failed.state.instrument).toBe('future');
+  });
+
+  it('右端の応答が index なら index（つないだ応答だけで決まる）', () => {
+    const o = run([
+      { type: 'open' },
+      { type: 'loaded', id: 1, data: { ...ivData('1h', hourBars), instrument: 'index' } },
+    ]);
+    expect(o.state.instrument).toBe('index');
+  });
+});

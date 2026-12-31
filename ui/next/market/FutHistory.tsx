@@ -9,10 +9,6 @@ import {
   FUT_EMA_TEXT,
   FUT_FOCUS_LABEL,
   FUT_HINT,
-  FUT_IMG_LABEL,
-  FUT_LEGEND,
-  FUT_LEGEND_LONG,
-  FUT_NOTE,
   FUT_PANE_HINT,
   FUT_PLOT_LABEL,
   FUT_SERIES,
@@ -26,6 +22,7 @@ import {
   futNowPoint,
   futReadout,
   futRollMarks,
+  futTexts,
 } from '../../view/futHistory';
 import { HINT_TERMS } from '../../view/glossary';
 import {
@@ -109,6 +106,9 @@ function FutHistoryView(p: FutHistoryProps) {
   const tf = load.tf;
   const { bars, viewport } = p;
   const { entry, loading, pending, failed, failedSide } = ivLoadView(load);
+  // 足の銘柄（#451。指数の足 = 日経225 の値のときは限月の印・読み取りの限月・「今」を出さず、文言を替える）
+  const instrument = load.instrument;
+  const texts = futTexts(instrument);
   const segments = useMemo(
     () => lineSegments(bars, tf, p.nonTradingDays),
     [bars, tf, p.nonTradingDays],
@@ -116,8 +116,8 @@ function FutHistoryView(p: FutHistoryProps) {
   // 「今」の印（右端まで読んであり、表の最後の行より新しい板で、限月が最後の足と同じときだけ）
   const right = entry?.rightLoaded ?? false;
   const nowPt = useMemo(
-    () => (right ? futNowPoint(p.now, bars, tf, load.lastAt, p.nonTradingDays) : null),
-    [right, p.now, bars, tf, load.lastAt, p.nonTradingDays],
+    () => (right ? futNowPoint(p.now, bars, tf, load.lastAt, p.nonTradingDays, instrument) : null),
+    [right, p.now, bars, tf, load.lastAt, p.nonTradingDays, instrument],
   );
   const [cur, setCur] = useState<FutCursorAt | null>(null);
   const live = cur && cur.bars === bars ? cur : null;
@@ -151,8 +151,8 @@ function FutHistoryView(p: FutHistoryProps) {
     [paneKind, paneY, paneTouch],
   );
   const rolls = useCallback(
-    (range: Domain) => futRollMarks(bars, viewport, range),
-    [bars, viewport],
+    (range: Domain) => futRollMarks(bars, viewport, range, instrument),
+    [bars, viewport, instrument],
   );
   const showInd = p.indKinds.length > 0;
   // 価格と段の配置（#207）: 枠を測り、覚えた高さ（ドラッグ中はその高さ）と最大化から決める
@@ -212,7 +212,7 @@ function FutHistoryView(p: FutHistoryProps) {
   const overlays = useMemo(() => (ema ? futEmaOverlays(ema, emaW) : undefined), [ema, emaW]);
   const emaRo = ema ? futEmaReadout(ema, techParams, bars.length, cursor) : null;
   const rightLoaded = ivBarsInProgress(entry, tf, p.nonTradingDays);
-  const ro = futReadout(bars, tf, cursor, rightLoaded);
+  const ro = futReadout(bars, tf, cursor, rightLoaded, instrument);
   const status = !entry
     ? failed
       ? 'failed'
@@ -230,7 +230,7 @@ function FutHistoryView(p: FutHistoryProps) {
         <Popover label="先物推移の操作" button={<Icon name="info" />}>
           <p>{FUT_HINT}</p>
           <p>{FUT_PANE_HINT}</p>
-          <p>{FUT_NOTE}</p>
+          <p>{texts.note}</p>
           <TermLinks ids={HINT_TERMS.futHistory} />
           <ManualLinks place="futHistory" />
         </Popover>
@@ -305,7 +305,7 @@ function FutHistoryView(p: FutHistoryProps) {
               onRetry={p.onRetry}
               series={FUT_SERIES}
               plotLabel={FUT_PLOT_LABEL}
-              imgLabel={FUT_IMG_LABEL}
+              imgLabel={texts.imgLabel}
               rolls={rolls}
               {...(overlays ? { overlays } : {})}
               {...(ind && bars.length > 0 ? { height: layout.priceH } : {})}
@@ -336,8 +336,8 @@ function FutHistoryView(p: FutHistoryProps) {
         </div>
         <div class="iv-legend">
           <span class="line">
-            {FUT_LEGEND}
-            <span class="long">{FUT_LEGEND_LONG}</span>
+            {texts.legend}
+            <span class="long">{texts.legendLong}</span>
           </span>
           {nowPt && (
             <span class="now" title="今の板の先物の値（表の最後の行より新しい）">

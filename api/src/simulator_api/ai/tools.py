@@ -217,7 +217,9 @@ TECHNICALS = Obj({
                   # ema は #206 で足した。デプロイ前に開いた画面（古い JS）は送らないので任意（400 にしない）
                   frozenset({"ema"})),
     "frames": Arr(TECH_FRAME, len(TECH_TFS), min_len=1),
-})
+    # #451（ADR-0016 決定 3・8）: 指数の足（日経225 の値）のときだけ "index"。先物のときブラウザはキーを付けない
+    "instrument": Enum(("index",)),
+}, frozenset({"instrument"}))
 TECHNICALS_INPUT = Obj({
     "timeframes": Arr(Enum(TECH_TFS), len(TECH_TFS), min_len=1),
     "indicators": Arr(Enum(TECH_INDICATORS), len(TECH_INDICATORS), min_len=1),
@@ -579,6 +581,8 @@ REGISTRY: Registry = {t.name: t for t in (
           "base_rates = 今と同じ状態だった過去の足の horizon_bars 本先の騰落率の分布"
           "（件数 n・中央値・p10・p90 の %。all は条件なし）。insufficient は件数 20 未満。"
           "足は期近のつなぎ足（調整なし）で限月交代の跳びが指標に入る。交代をまたぐ窓は基準率から除く（rolls_excluded）。"
+          "instrument が index のときは日経225 の値（指数の足）で先物の値ではなく、"
+          "限月をまたぐ窓を除かない（rolls_excluded は 0）。"
           "最新の足は確定前のことがあり（last_bar_may_be_partial）、今の値は確定値として扱わない", TECHNICALS,
           TECHNICALS_INPUT, TECHNICALS_INPUT_SCHEMA),
     _spec("iv_stats",

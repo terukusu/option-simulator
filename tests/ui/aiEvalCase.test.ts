@@ -290,3 +290,28 @@ describe('保有の会話（#302）', () => {
     expect('other_held' in source()).toBe(false);
   });
 });
+
+describe('#451: 指数の足の technicals（instrument）', () => {
+  const doc = JSON.parse(
+    JSON.stringify(aiEvalCase({ chat, answerKey: 'm7b0', source: source(), note: '', now: NOW })),
+  );
+  const read = (v: unknown) => readAiEvalCase({ ...doc, source: { ...doc.source, technicals: v } });
+  const tech = JSON.parse(JSON.stringify(synthTechnicalsData()));
+
+  it('instrument: "index" 付きを読む（ツールに渡す）。"future" も読む', () => {
+    expect(read({ ...tech, instrument: 'index' })?.source.technicals?.instrument).toBe('index');
+    expect(read({ ...tech, instrument: 'future' })?.source.technicals?.instrument).toBe('future');
+  });
+
+  it('instrument が無いケースは今と同じ（キー無し）', () => {
+    const r = read(tech);
+    expect(r).not.toBeNull();
+    expect('instrument' in (r?.source.technicals ?? {})).toBe(false);
+  });
+
+  it('ほかの値（"etf"・数・null）はケースの形の誤り（読まない）', () => {
+    expect(read({ ...tech, instrument: 'etf' })).toBeNull();
+    expect(read({ ...tech, instrument: 1 })).toBeNull();
+    expect(read({ ...tech, instrument: null })).toBeNull();
+  });
+});

@@ -21,6 +21,8 @@
 // scripts/synthBoard.ts の buildSettlementChainJson が `npm run fixtures` で作るファイル）を配る（#415。今の板が取れないときの
 // 清算値の板のフォールバックを dev で見る。保存した最後の板が新しければそちらが出るので、プライベートウインドウか保存を消して開く）。
 // それ以外のときは清算値の板も 404（板が取れないときは保存した板・板なしの今の画面）。
+// 環境変数 DEV_INDEX_BARS=1 のときは先物推移の足（`/fixtures/future_bars`）に `instrument: "index"` を付ける（#451。足は同じ
+// 合成。公開の取得元の指数の足 = 日経225 の値の表示を dev で見る）。
 // 画像の読み取り（#318）は `/fixtures/ai/read_positions`（合成の結果 SYNTH_READ_RESULT を返す。画像は読まずに捨てる）。
 // 診断 = 考え中 → 文（事前計算の値を書き写す）、追加の質問 = tool_use（evaluate_scenario）→ ツールの結果を受けて文。
 // 「ヘッジ」を含む質問はツール propose_position（#139）→ 提案のカード。
@@ -1318,7 +1320,11 @@ export function serveSyntheticFixtures() {
             res.end('{"error":"bad_request"}');
             return;
           }
-          res.end(JSON.stringify(body));
+          const out =
+            path === FUTURE_BARS_PATH && process.env.DEV_INDEX_BARS === '1'
+              ? { ...body, instrument: 'index' }
+              : body;
+          res.end(JSON.stringify(out));
           return;
         }
         const name = FIXTURE_PATH.exec(path)?.[1];

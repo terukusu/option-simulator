@@ -7,9 +7,17 @@
  *   右端の 1 回分（60 日）+ その左の 1 回分（60 日）= 約 120 日（4 時間足 約 400 本）。要求 4 本（右端 2 本 → 左 2 本）
  * - 口ごとに TECH_CACHE_MS（10 分）覚える（同じ会話で何度呼ばれても読み直さない）。右端が読めなければ失敗（ツールは
  *   no_data）、左が読めなければ右端だけで返す。失敗は覚えない
+ * - 足の銘柄（#451）: 読んだ応答のどれか（日足・1 時間足の右端・左）が指数の足（instrument = index）なら instrument:
+ *   'index' を付ける（ツールが限月をまたぐ窓を除かず、結果に instrument を足す）。先物ならキーを付けない
  */
 
-import { type FutBar, loadFutureBars } from '../../data';
+import {
+  type FutBar,
+  type FutInstrument,
+  type FutureBarsData,
+  loadFutureBars,
+  mergeFutInstrument,
+} from '../../data';
 import type { TechnicalsData } from '../view/aiTechnicals';
 import { mergeBars } from '../view/ivHistory';
 import { IV_CHUNK_DAYS, IV_EPOCH } from '../view/ivLoad';
@@ -33,19 +41,24 @@ export function techLeftRange(
   return { start: Math.max(end - IV_CHUNK_DAYS[tf] * DAY_S, IV_EPOCH), end };
 }
 
+const instOf = (d: FutureBarsData): FutInstrument => d.instrument ?? 'future';
+
 async function loadOne(
   endpoint: string,
   tf: '1d' | '1h',
   loader: Loader,
-): Promise<readonly FutBar[]> {
+): Promise<{ bars: readonly FutBar[]; instrument: FutInstrument }> {
   const right = await loader(tf, { endpoint });
   const range = techLeftRange(right.start, tf);
-  if (!range) return right.bars;
+  if (!range) return { bars: right.bars, instrument: instOf(right) };
   try {
     const left = await loader(tf, { endpoint, range });
-    return mergeBars(left.bars, right.bars);
+    return {
+      bars: mergeBars(left.bars, right.bars),
+      instrument: mergeFutInstrument(instOf(right), instOf(left)),
+    };
   } catch {
-    return right.bars;
+    return { bars: right.bars, instrument: instOf(right) };
   }
 }
 
@@ -60,7 +73,12 @@ export function loadTechnicalsData(
   const value = Promise.all([
     loadOne(endpoint, '1d', loader),
     loadOne(endpoint, '1h', loader),
-  ]).then(([daily, hourly]) => ({ daily, hourly }));
+  ]).then(([d, h]): TechnicalsData => {
+    const out: TechnicalsData = { daily: d.bars, hourly: h.bars };
+    return mergeFutInstrument(d.instrument, h.instrument) === 'index'
+      ? { ...out, instrument: 'index' }
+      : out;
+  });
   cache.set(endpoint, { at: now, value });
   value.catch(() => {
     if (cache.get(endpoint)?.value === value) cache.delete(endpoint);

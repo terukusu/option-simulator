@@ -445,6 +445,7 @@ export function compareChecks(h) {
     console.log(
       `${label}: 系列の設定 ${r ? `箱 ${r.box.join(',')}・ブロック ${r.blocks}` : '-'} ${ok ? 'pass' : `${bad.join('・')}  ← NG`}`,
     );
+    return ok;
   }
 
   /** #440 AC8: 設定を開いた状態（360×780 peek / full・390×844・768×1024・1440×900 × ダーク / ライト × 最も混む組・同じ種類 2 本） */
@@ -1243,5 +1244,5 @@ export function compareChecks(h) {
     await ctx.close();
   }
 
-  return { cmpSweep, cmpFlows };
+  return { cmpSweep, cmpFlows, openCmp, openCmpSet, cmpSetLayout };
 }

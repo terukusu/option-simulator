@@ -4,6 +4,12 @@ import { emaSet } from '../../model';
 import { linear } from '../../ui/chart/scale';
 import {
   FUT_EMA_TEXT,
+  FUT_IMG_LABEL,
+  FUT_INDEX_IMG_LABEL,
+  FUT_INDEX_LEGEND_LONG,
+  FUT_INDEX_NOTE,
+  FUT_LEGEND,
+  FUT_LEGEND_LONG,
   FUT_NOTE,
   FUT_ROLL_LABEL_GAP_PX,
   FUT_SERIES,
@@ -18,6 +24,8 @@ import {
   futNowValue,
   futReadout,
   futRollMarks,
+  futTexts,
+  INDEX_BARS_NAME,
 } from '../../ui/view/futHistory';
 import {
   barsForTf,
@@ -508,5 +516,54 @@ describe('#436: 先物推移の週足・月足', () => {
     // 限月が最後の足と違えば出さない
     expect(futNowPoint({ ...now, m: '2027-06' }, wk, '1w', null, NONE)).toBeNull();
     expect(futNowPoint({ ...now, m: '2026-12' }, mo, '1M', null, NONE)).toBeNull();
+  });
+});
+
+describe('#451: 指数の足（instrument: index。ADR-0016 決定 3・8）', () => {
+  const board = (snapshot: string, price: number | null) =>
+    ({ snapshot_at: snapshot, future: { price } }) as unknown as ChainJson;
+
+  it('限月の印: 限月が替わる同じ足で future は 1 件以上、index は []', () => {
+    const range: [number, number] = [48, 448];
+    expect(futRollMarks(minutes, [-0.5, 179.5], range, 'future').length).toBeGreaterThan(0);
+    expect(futRollMarks(minutes, [-0.5, 179.5], range, 'index')).toEqual([]);
+  });
+
+  it('読み取りの限月: future は札、index は ""（ほかの値は同じ）', () => {
+    const fut = futReadout(minutes, '1m', 70, false, 'future');
+    const idx = futReadout(minutes, '1m', 70, false, 'index');
+    expect(fut.contract).toBe('12月限');
+    expect(idx.contract).toBe('');
+    expect({ ...idx, contract: fut.contract }).toEqual(fut);
+  });
+
+  it('「今」の 1 点: future なら出る条件で、index は null', () => {
+    const lastAt = minutes.at(-1)?.t ?? 0;
+    const now = futNowValue(board('2026-09-10T19:00:30+09:00', 30123), HOLIDAYS, NONE);
+    expect(futNowPoint(now, minutes, '1m', lastAt, NONE, 'future')).not.toBeNull();
+    expect(futNowPoint(now, minutes, '1m', lastAt, NONE, 'index')).toBeNull();
+  });
+
+  it('文言の選び分け: future は今の定数、index は「日経225 の値」と ADR 決定 8 の段落', () => {
+    expect(futTexts('future')).toEqual({
+      legend: FUT_LEGEND,
+      legendLong: FUT_LEGEND_LONG,
+      imgLabel: FUT_IMG_LABEL,
+      note: FUT_NOTE,
+    });
+    expect(FUT_LEGEND).toBe('日経225 先物');
+    const idx = futTexts('index');
+    expect(idx.legend).toBe(INDEX_BARS_NAME);
+    expect(INDEX_BARS_NAME).toBe('日経225 の値');
+    expect(idx.legendLong).toBe(FUT_INDEX_LEGEND_LONG);
+    expect(idx.legendLong).toBe('（指数の足・円）');
+    expect(idx.imgLabel).toBe(FUT_INDEX_IMG_LABEL);
+    expect(idx.imgLabel).toContain('日経225 の値');
+    expect(idx.note).toBe(FUT_INDEX_NOTE);
+    expect(idx.note).toContain('先物そのものの値ではなく、先物と少し離れることがある');
+    expect(idx.note).toContain('限月の印と「今」の印は出さない');
+    expect(idx.note).toContain('取引時間の外の足は出さない');
+    expect(idx.note).not.toContain('限月交代');
+    expect(idx.note).not.toContain('● 今');
   });
 });
