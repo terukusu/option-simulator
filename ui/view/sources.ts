@@ -91,6 +91,8 @@ export function sourceNameText(
       return boardSource ? `気配の一覧（${boardSource}）` : '気配の一覧';
     case 'hyperliquid':
       return 'Hyperliquid（日経225 の値）';
+    case 'dukascopy':
+      return 'Dukascopy（日経225 の値）';
     case 'none':
       return '無し';
     case 'synthetic':

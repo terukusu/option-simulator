@@ -772,3 +772,162 @@ def test_atm_daily_file_source_is_503(tmp_path):
     client = create_app(cfg=st.Settings(data_source="file", chain_file=f)).test_client()
     res = client.get("/api/atm_daily")
     assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+
+
+# ---- /api/future_bars の指数の足（dukascopy。#450・ADR-0016 決定 3・7。偽の送信で外へつながない） ----
+
+def dukascopy_app(fake, tmp_path, now=INDEX_NOW):
+    from conftest import REPO_ROOT
+    from support import fake_aws
+
+    f = tmp_path / "chain.json"
+    f.write_text(json.dumps(load_fixture("latest")), encoding="utf-8")
+    cfg = st.Settings(data_source="file", chain_file=f, calendar_file=REPO_ROOT / "data" / "calendar" / "calendar.json",
+                      domain_overrides=(("calendar", "file"), ("bars", "dukascopy")),
+                      aws_credentials=fake_aws("FakeSessionToken0For0Tests0Only0000000000"))
+    clock = Clock(now)
+    app = create_app(clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings(), index_open=fake)
+    return app.test_client()
+
+
+def _in_window(t, minutes: int) -> bool:
+    """足の区間 [t, t + minutes 分) のどこかが日中 [8:45, 15:41) か夜間 [17:00, 翌 5:56) の中で、土曜 6:00〜月曜 8:45
+    （JST）に掛からない（取引時間の外の足が無いことの確かめ）"""
+    from datetime import time as dtime
+
+    from support import JST
+
+    for i in range(minutes):
+        u = (t + timedelta(minutes=i)).astimezone(JST)
+        tt, wd = u.time(), u.weekday()
+        weekend = (wd == 5 and tt >= dtime(6, 0)) or wd == 6 or (wd == 0 and tt < dtime(8, 45))
+        if not weekend and (dtime(8, 45) <= tt < dtime(15, 41) or tt >= dtime(17, 0) or tt < dtime(5, 56)):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("tf", ["1m", "1h", "1d"])
+def test_dukascopy_bars_ok(tmp_path, capsys, tf):
+    from datetime import datetime
+
+    from support import FakeDukascopy
+
+    fake = FakeDukascopy(now=lambda: INDEX_NOW)
+    client = dukascopy_app(fake, tmp_path)
+    res = client.get(f"/api/future_bars?tf={tf}")
+    assert res.status_code == 200
+    assert res.headers["Content-Type"] == "application/json; charset=utf-8"
+    assert res.headers["Cache-Control"] == "private, max-age=60"
+    body = res.get_json()
+    assert set(body) == {"schema_version", "tf", "start", "end", "last_at", "bars", "instrument"}
+    assert body["instrument"] == "index" and body["tf"] == tf and body["bars"]
+    assert all(set(b) == {"t", "o", "h", "l", "c", "m"} and M_RE.match(b["m"]) for b in body["bars"])
+    if tf != "1d":
+        minutes = {"1m": 1, "1h": 60}[tf]
+        assert all(_in_window(datetime.fromisoformat(b["t"]), minutes) for b in body["bars"])
+    n = len(fake.calls)
+    assert n >= 1 and all(c["method"] == "GET" for c in fake.calls)
+    assert client.get(f"/api/future_bars?tf={tf}").get_data() == res.get_data()
+    assert len(fake.calls) == n  # 2 回目は応答のキャッシュ
+    out = capsys.readouterr().out
+    rec = [r for r in map(json.loads, out.splitlines()) if r.get("event") == "index_bars_served"][0]
+    assert rec["source"] == "dukascopy" and rec["tf"] == tf and rec["bars"] == len(body["bars"])
+
+
+def test_dukascopy_option_bars_is_503(tmp_path, capsys):
+    from support import FakeDukascopy
+
+    fake = FakeDukascopy()
+    client = dukascopy_app(fake, tmp_path)
+    res = client.get("/api/option_bars?ltd=2026-11-12&k=30000&type=put&tf=1h")
+    assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+    rec = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"unavailable"' in line][-1]
+    assert rec["endpoint"] == "option_bars" and rec["code"] == "no_source"
+    assert fake.calls == []
+
+
+DUKA_SECRET = "boom https://cfg-public-proper-wallaby.s3.eu-west-1.amazonaws.com/x?X-Amz-Signature=abc user@example.com"
+
+
+@pytest.mark.parametrize("kind,code", [
+    ("refused", "dukascopy_unreachable"),
+    ("timeout", "dukascopy_timeout"),
+    ("http500", "dukascopy_status"),
+    ("forbidden", "dukascopy_denied"),
+    ("bad_request", "dukascopy_denied"),
+    ("redirect", "dukascopy_status"),
+    ("shape", "dukascopy_shape"),
+    ("too_large", "dukascopy_too_large"),
+])
+def test_dukascopy_failure_is_503_without_details(tmp_path, capsys, caplog, kind, code):
+    import logging
+    import urllib.error
+
+    from support import FAKE_AWS_KEY, FAKE_AWS_SECRET, FakeDukascopy
+
+    caplog.set_level(logging.DEBUG)
+    fake = {
+        "refused": FakeDukascopy(error=urllib.error.URLError(ConnectionRefusedError(111, DUKA_SECRET))),
+        "timeout": FakeDukascopy(error=TimeoutError(DUKA_SECRET)),
+        "http500": FakeDukascopy(error=urllib.error.HTTPError(DUKA_SECRET, 500, DUKA_SECRET, {}, None)),
+        "forbidden": FakeDukascopy(error=urllib.error.HTTPError(DUKA_SECRET, 403, DUKA_SECRET, {}, None)),
+        "bad_request": FakeDukascopy(error=urllib.error.HTTPError(DUKA_SECRET, 400, DUKA_SECRET, {}, None)),
+        "redirect": FakeDukascopy(error=urllib.error.HTTPError(DUKA_SECRET, 302, DUKA_SECRET, {}, None)),
+        "shape": FakeDukascopy(body={"JPNIDXJPY/2026/09/12/BID_candles_min_1.bi5": DUKA_SECRET.encode()}),
+        "too_large": FakeDukascopy(body={"JPNIDXJPY/2026/09/12/BID_candles_min_1.bi5": b"x" * 70_000}),
+    }[kind]
+    client = dukascopy_app(fake, tmp_path)
+    res = client.get("/api/future_bars?tf=1m")
+    assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+    assert res.headers["Cache-Control"] == "no-store"
+    out = capsys.readouterr().out
+    text = out + "\n".join(r.getMessage() for r in caplog.records) + res.get_data(as_text=True)
+    for word in ("boom", "amazonaws", "wallaby", "Signature", "example.com", "JPNIDXJPY", "AWS4-HMAC-SHA256",
+                 FAKE_AWS_KEY, FAKE_AWS_SECRET, "FakeSessionToken"):
+        assert word not in text, word
+    rec = [r for r in map(json.loads, out.splitlines()) if r.get("event") == "unavailable"][-1]
+    assert rec["endpoint"] == "future_bars" and rec["code"] == code
+    # 失敗はキャッシュしない
+    n = len(fake.calls)
+    assert client.get("/api/future_bars?tf=1m").status_code == 503
+    assert len(fake.calls) > n
+
+
+@pytest.mark.parametrize("make_fetcher_fail,code", [("too_wide", "dukascopy_too_wide"),
+                                                    ("budget", "dukascopy_budget"),
+                                                    ("busy", "dukascopy_busy")])
+def test_dukascopy_limits_are_503(tmp_path, capsys, monkeypatch, make_fetcher_fail, code):
+    from support import FakeDukascopy
+
+    from simulator_api import dukascopy
+
+    if make_fetcher_fail == "too_wide":
+        monkeypatch.setattr(dukascopy, "MAX_FILES", 0)
+    elif make_fetcher_fail == "budget":
+        assert dukascopy._BUDGET.reserve(dukascopy.DAILY_FILES, 0)
+    else:
+        for _ in range(dukascopy.MAX_RUNNING):
+            dukascopy._SLOTS.acquire()
+    fake = FakeDukascopy()
+    client = dukascopy_app(fake, tmp_path)
+    res = client.get("/api/future_bars?tf=1m")
+    assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+    rec = [r for r in map(json.loads, capsys.readouterr().out.splitlines()) if r.get("event") == "unavailable"][-1]
+    assert rec["code"] == code
+    assert fake.calls == []
+
+
+def test_hyperliquid_response_unchanged_through_index_open(tmp_path):
+    """hyperliquid の応答（状態・本文・ETag・Cache-Control）は、GET を Dukascopy へ振り分ける偽の送信でも同じ"""
+    from support import FakeHyperliquid, FakeIndexOpen
+
+    def snap(client):
+        out = []
+        for tf in ("1m", "1h", "1d"):
+            r = client.get(f"/api/future_bars?tf={tf}")
+            out.append((r.status_code, r.get_data(), r.headers.get("ETag"), r.headers.get("Cache-Control")))
+        return out
+
+    plain = snap(index_app(FakeHyperliquid(now=lambda: INDEX_NOW), tmp_path))
+    routed = snap(index_app(FakeIndexOpen(FakeHyperliquid(now=lambda: INDEX_NOW)), tmp_path))
+    assert plain == routed and all(s == 200 for s, *_ in plain)

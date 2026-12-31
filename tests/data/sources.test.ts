@@ -62,6 +62,19 @@ describe('validateSourcesJson', () => {
     expect(v.iv).toEqual({ kind: 'unknown', since: null });
   });
 
+  it('足の供給元 dukascopy（#450）を読む（足の領域だけ。ほかの領域では unknown）', () => {
+    const v = validateSourcesJson({
+      schema_version: 1,
+      domains: {
+        ...ALL_BIGQUERY.domains,
+        bars: { kind: 'dukascopy', since: null },
+        chain: { kind: 'dukascopy', since: null },
+      },
+    });
+    expect(v.bars).toEqual({ kind: 'dukascopy', since: null });
+    expect(v.chain).toEqual({ kind: 'unknown', since: null });
+  });
+
   it('知らない kind・領域に許されない kind・欠け → その領域だけ unknown', () => {
     const { iv: _iv, ...rest } = ALL_BIGQUERY.domains;
     const v = validateSourcesJson({

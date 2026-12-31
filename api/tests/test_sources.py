@@ -1,6 +1,7 @@
 """供給元の口（sources.py。#154）: DATA_SOURCE の値 → 実装の表が 1 か所にあり、どの供給元も同じ口を持つ。
 領域ごとの供給元（#412）: どの起動できる組み合わせでも 9 本が応答し、一括の値と同じ応答を返し、runner は 1 つ。
-足の領域の指数の足（#449）: 偽の送信（support.FakeHyperliquid）で外へつながない。"""
+足の領域の指数の足（#449・#450）: 偽の送信（support.FakeIndexOpen = FakeHyperliquid・FakeDukascopy）で
+外へつながない。"""
 
 import inspect
 import itertools
@@ -11,12 +12,17 @@ from pathlib import Path
 import pytest
 from conftest import REPO_ROOT
 from support import (
+    FAKE_AWS_KEY,
+    FAKE_AWS_SECRET,
     Clock,
+    FakeDukascopy,
     FakeHyperliquid,
+    FakeIndexOpen,
     FakeRunner,
     World,
     cm_daily_row,
     cm_rows,
+    fake_aws,
     fut_row,
     jscc_factor_world,
     jscc_world,
@@ -126,14 +132,16 @@ def files(tmp_path_factory):
 
 
 def settings(files, data_source="bigquery", overrides=()) -> st.Settings:
+    # dukascopy の組は架空の AWS の資格情報（AWS の文書の架空の鍵と架空の秘密）
     return st.Settings(data_source=data_source, project="example-project", domain_overrides=tuple(overrides),
-                       **files)
+                       aws_credentials=fake_aws(), **files)
 
 
 def app_for(cfg: st.Settings, w: World | None = None, index_open=None):
     clock = Clock(NOW)
     runner = FakeRunner(w or world())
-    index_open = index_open or FakeHyperliquid(now=clock)  # 指数の足の偽の送信（外へつながない）
+    # 指数の足の偽の送信（外へつながない。POST = Hyperliquid、GET = Dukascopy）
+    index_open = index_open or FakeIndexOpen(FakeHyperliquid(now=clock), FakeDukascopy(now=clock))
     app = create_app(runner=runner, clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings(),
                      index_open=index_open)
     return app.test_client(), runner
@@ -164,7 +172,8 @@ def test_calendar_file_part_has_calendar():
 
 
 def startable(combo) -> bool:
-    """起動できる組（指数の足は取引カレンダーが要る = calendar none × bars hyperliquid は起動時に止まる。#449）"""
+    """起動できる組（指数の足は取引カレンダーが要る = calendar none × bars hyperliquid / dukascopy は起動時に止まる。
+    #449・#450）"""
     kinds = dict(zip(st.DOMAINS, combo, strict=True))
     return not (kinds["calendar"] == "none" and kinds["bars"] in st.INDEX_BAR_KINDS)
 
@@ -173,15 +182,17 @@ ALL_COMBOS = list(itertools.product(*(st.DOMAIN_KINDS[d] for d in st.DOMAINS)))
 COMBOS = [c for c in ALL_COMBOS if startable(c)]
 
 
-def test_combinations_count():
-    # chain 4 × calendar 3 × iv・daily・jscc 2^3 × bars 3 = 288 から
-    # calendar none × bars hyperliquid の 4 × 2^3 = 32 を除く
-    assert len(ALL_COMBOS) == 4 * 3 * 2 ** 3 * 3 == 288
-    assert len(COMBOS) == 288 - 4 * 2 ** 3 == 256
+def test_combinations_count(files):
+    # chain 4 × calendar 3 × iv・daily・jscc 2^3 × bars 4 = 384 から
+    # calendar none × bars hyperliquid / dukascopy の 4 × 2^3 × 2 = 64 を除く
+    assert len(ALL_COMBOS) == 4 * 3 * 2 ** 3 * 4 == 384
+    assert len(COMBOS) == 384 - 4 * 2 ** 3 * 2 == 320
     for combo in ALL_COMBOS:
         if not startable(combo):
-            with pytest.raises(ValueError):
-                st.Settings(project="example-project", domain_overrides=tuple(zip(st.DOMAINS, combo, strict=True)))
+            with pytest.raises(ValueError) as e:
+                st.Settings(project="example-project", domain_overrides=tuple(zip(st.DOMAINS, combo, strict=True)),
+                            aws_credentials=fake_aws(), **files)
+            assert "取引カレンダー" in str(e.value)
 
 
 @pytest.mark.parametrize("combo", COMBOS, ids=["-".join(c) for c in COMBOS])
@@ -204,15 +215,15 @@ def test_every_combination_answers(files, combo):
                 assert obj["status"] == "unavailable" and obj["reason"] == "no_source", url
             else:
                 assert obj["status"] == "ok", url  # 合成の 4 表・当て直しの行がある
-        elif kinds[domain] == "none" or (url.startswith("/api/option_bars") and kinds[domain] == "hyperliquid"):
-            # 銘柄の推移は公開の取得元に無い（#449）
+        elif kinds[domain] == "none" or (url.startswith("/api/option_bars") and kinds[domain] in st.INDEX_BAR_KINDS):
+            # 銘柄の推移は公開の取得元に無い（#449・#450）
             assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}, url
         else:
             assert res.status_code == 200, (url, kinds[domain])
             if url.startswith("/api/future_bars"):
                 obj = res.get_json()
                 assert obj["bars"], (url, combo)
-                assert ("instrument" in obj) is (kinds[domain] == "hyperliquid"), url
+                assert ("instrument" in obj) is (kinds[domain] in st.INDEX_BAR_KINDS), url
 
 
 def snapshot(client) -> list[tuple]:
@@ -401,3 +412,31 @@ def test_index_bars_read_calendar_from_calendar_domain(files, calendar):
     else:
         assert runner.names() == []
     assert len(fake.calls) == 1
+
+
+# ---- dukascopy（#450・ADR-0016 決定 3・7） ----
+
+def dukascopy_settings(files, calendar="file") -> st.Settings:
+    return settings(files, "file", (("calendar", calendar), ("bars", "dukascopy")))
+
+
+def test_sources_json_dukascopy(files):
+    cfg = dukascopy_settings(files)
+    assert sources.sources_json(cfg)["domains"]["bars"] == {"kind": "dukascopy", "since": None}
+    client, _ = app_for(cfg)
+    res = client.get("/api/sources")
+    assert res.get_json()["domains"]["bars"] == {"kind": "dukascopy", "since": None}
+    text = res.get_data(as_text=True)
+    for word in (FAKE_AWS_KEY, FAKE_AWS_SECRET, "amazonaws", "wallaby", "JPNIDXJPY"):
+        assert word not in text, word
+
+
+@pytest.mark.parametrize("calendar", ["bigquery", "file"])
+def test_dukascopy_reads_calendar_from_calendar_domain(files, calendar):
+    cfg = dukascopy_settings(files, calendar)
+    fake = FakeDukascopy(now=Clock(NOW))
+    client, runner = app_for(cfg, index_open=FakeIndexOpen(dukascopy=fake))
+    res = client.get("/api/future_bars?tf=1h")
+    assert res.status_code == 200 and res.get_json()["instrument"] == "index" and res.get_json()["bars"]
+    assert runner.names() == (["trading_calendar"] if calendar == "bigquery" else [])
+    assert fake.calls and all(c["method"] == "GET" for c in fake.calls)

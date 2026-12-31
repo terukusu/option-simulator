@@ -32,7 +32,9 @@ optionchan の BigQuery（データセット `optionchan_tokyo` のテーブル�
 | `DATA_SOURCE_CALENDAR` | なし（`DATA_SOURCE` から） | 取引カレンダー（`/api/calendar`）: `bigquery` / `file`（`CALENDAR_FILE`）/ `none`（503。画面は同梱の版） |
 | `DATA_SOURCE_IV` | なし（`DATA_SOURCE` から） | IV 推移（`/api/atm_iv`）: `bigquery` / `none`（503）。過去データ（この行と下の 2 行）は BigQuery 前提で `file` は無い（`docs/design.md` 13.1 の K25）。表の契約は `docs/data-sources.md` 8.4 |
 | `DATA_SOURCE_DAILY` | なし（`DATA_SOURCE` から） | 日次の値（`/api/atm_daily`）: `bigquery` / `none`（503）。表の契約は `docs/data-sources.md` 8.4 |
-| `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `hyperliquid` / `none`（503）。表の契約は `docs/data-sources.md` 8.4。`hyperliquid` は公開の取得元（Hyperliquid の公開 API）の日経225 の値の足（応答に `instrument: "index"`。外へつなぐ。取引カレンダーが要る = `DATA_SOURCE_CALENDAR` が `bigquery` / `file` でないと起動しない。`/api/option_bars` は 503。日足でさかのぼれるのは `xyz:JP225` のデータの始まり（2026-04 の前半。2026-12-31 の実測）まで。`docs/adr-0016-index-bars-public-sources.md`） |
+| `DATA_SOURCE_BARS` | なし（`DATA_SOURCE` から） | 足（`/api/future_bars`・`/api/option_bars`）: `bigquery` / `hyperliquid` / `dukascopy` / `none`（503）。表の契約は `docs/data-sources.md` 8.4。`hyperliquid` は公開の取得元（Hyperliquid の公開 API）の日経225 の値の足（応答に `instrument: "index"`。外へつなぐ。取引カレンダーが要る = `DATA_SOURCE_CALENDAR` が `bigquery` / `file` でないと起動しない。`/api/option_bars` は 503。日足でさかのぼれるのは `xyz:JP225` のデータの始まり（2026-04 の前半。2026-12-31 の実測）まで。`docs/adr-0016-index-bars-public-sources.md`）。`dukascopy` は公開の取得元（Dukascopy の公式の S3。`eu-west-1`・Requester Pays = 費用は使う人の AWS アカウント持ち）の日経225 の値の足（長い過去の 1 分足・1 時間足。応答の形・取引カレンダーが要ること・`/api/option_bars` が 503 なのは `hyperliquid` と同じ。右端は最大 約 1 日半遅れ。下の AWS の 3 つの変数が要る。1 回 80 ファイル・UTC の 1 日 2,000 ファイルまで = 超えたら 503） |
+| `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY` | なし（`DATA_SOURCE_BARS=dukascopy` のとき必須） | 使う人の AWS の資格情報（S3 の GET の署名だけに使う。ログ・応答に出さない）。この 2 つと `AWS_SESSION_TOKEN` の環境変数だけを読み、`~/.aws`・`AWS_PROFILE`・SSO のキャッシュは読まない。SSO などのプロファイルの人は `eval "$(aws configure export-credentials --profile <名前> --format env)"` で環境に入れる。空白を含まない ASCII でないと起動しない |
+| `AWS_SESSION_TOKEN` | なし（任意） | 一時的な資格情報のセッショントークン（あれば署名に入れる。期限が切れると 503 `dukascopy_denied` = 新しい値で起動し直す） |
 | `DATA_SOURCE_JSCC` | なし（`DATA_SOURCE` から） | JSCC（`/api/jscc_scenarios`・`/api/jscc_factors`・`/api/settlement_chain`）: `bigquery` / `none`（200 の `unavailable` / `no_source`。清算値の板は 503）。板が `file`・`quotes` でも `bigquery` を指定できる（`GCP_PROJECT` が要る。#414）。JSCC の表の契約は `docs/data-sources.md` 7.7 |
 | `GCP_PROJECT` | なし（`bigquery` の領域があるとき必須） | BigQuery のプロジェクト ID |
 | `BQ_DATASET` | `optionchan_tokyo` | データセット |
@@ -78,6 +80,10 @@ DATA_SOURCE_CHAIN=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_
 # 足を公開の取得元の日経225 の値から（#449。GCP なし。Hyperliquid の公開 API へつなぐ。取引カレンダーは同梱の版）
 DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
   DATA_SOURCE_BARS=hyperliquid uv run --locked flask --app simulator_api.app run -p 8080
+# 長い過去の足を Dukascopy の公式の S3 から（#450。Requester Pays = 費用は使う人の AWS アカウント持ち。資格情報は環境変数だけ）
+eval "$(aws configure export-credentials --profile <名前> --format env)"  # SSO などのプロファイルの人（鍵なら AWS_ACCESS_KEY_ID・AWS_SECRET_ACCESS_KEY を直接）
+DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
+  DATA_SOURCE_BARS=dukascopy uv run --locked flask --app simulator_api.app run -p 8080
 # AI の中継（偽の送信先。鍵・GCP なし。応答は決まった文で、Anthropic を呼ばない）
 AI_CREDENTIAL=fake DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json uv run --locked flask --app simulator_api.app run -p 8080
 ```

@@ -809,3 +809,132 @@ class FakeHyperliquid:
             got = self.candles(r["coin"], r["interval"], r["startTime"], r["endTime"])
             payload = json.dumps(self.transform(got) if self.transform else got).encode()
         return FakeResponse(self.status, payload, self.on_read)
+
+
+# ---- Dukascopy の偽の送信（#450。http_out.default_open と同じ形の GET。外へはつながない。値は架空） ----
+
+FAKE_AWS_KEY = "AKIAIOSFODNN7EXAMPLE"  # AWS の文書の架空の鍵
+FAKE_AWS_SECRET = "Fake0Secret0Value/For0Tests0Only0000000x"  # 架空の秘密（漏れの検査用）
+FAKE_AWS_TOKEN = "FakeSessionToken0For0Tests0Only0000000000"  # 架空のセッショントークン
+
+
+def fake_aws(token: str | None = None):
+    from simulator_api.aws_sigv4 import AwsCredentials
+
+    return AwsCredentials(FAKE_AWS_KEY, FAKE_AWS_SECRET, token)
+
+
+def bi5(rows) -> bytes:
+    """行 (秒, 始, 終, 安, 高, 出来高) の並び → 24 バイト × n を LZMA_Alone で圧縮したもの（合成の bi5）"""
+    import lzma
+    import struct
+
+    data = b"".join(struct.pack(">5If", *r) for r in rows)
+    return lzma.compress(data, format=lzma.FORMAT_ALONE)
+
+
+def duka_minute(t: int, point: int = 1000) -> tuple[int, int, int, int, float]:
+    """UNIX 秒 t（分の頭）の合成の 1 分足 (始, 終, 安, 高, 出来高)。30,000 円前後の架空の値 × point。
+    97 分に 1 回は出来高 0"""
+    m = t // 60
+    k = m % 40
+    o = 30000 + k * 5
+    c = o + (10 if k % 2 else -10)
+    h, low = max(o, c) + 15, min(o, c) - 15
+    return o * point, c * point, low * point, h * point, (0.0 if m % 97 == 0 else 1.5)
+
+
+def duka_hour(t: int, point: int = 1000) -> tuple[int, int, int, int, float]:
+    """UNIX 秒 t（時の頭）の 1 時間足 = 同じ時間の duka_minute（出来高 > 0）を束ねたもの"""
+    ms = [duka_minute(t + 60 * i, point) for i in range(60)]
+    ms = [x for x in ms if x[4] > 0]
+    if not ms:
+        return (0, 0, 0, 0, 0.0)
+    return (ms[0][0], ms[-1][1], min(x[2] for x in ms), max(x[3] for x in ms), sum(x[4] for x in ms))
+
+
+_DUKA_FILES: dict = {}  # 合成の bi5 の作り置き（(パス, now, point) → バイト。圧縮の時間を減らす）
+
+
+class FakeDukascopy:
+    """Dukascopy の S3 の偽物。GET の URL のパス（/JPNIDXJPY/年/月(0 始まり)/日/… の 1 分足・/…/月/… の 1 時間足）から
+    合成の bi5 を作って返す。now より後に始まる行は出来高 0。status・missing・body・error はパスごとの差し替え
+    （パスは頭に / なし）。block（Event。セットされるまで返さない）・on_read で遅延を再現する。calls に要求を記録する"""
+
+    def __init__(self, now=None, status=None, missing=(), body=None, error=None, block=None, on_read=None,
+                 point=1000):
+        import re
+
+        self.now = now
+        self.status, self.missing, self.body = dict(status or {}), set(missing), dict(body or {})
+        self.error, self.block, self.on_read, self.point = error, block, on_read, point
+        self.calls: list[dict] = []
+        self._lock = threading.Lock()
+        self._re = re.compile(r"^https://[^/]+/(JPNIDXJPY/(\d{4})/(\d{2})(?:/(\d{2}))?/BID_candles_(min|hour)_1\.bi5)$")
+
+    def paths(self) -> list[str]:
+        with self._lock:
+            return [c["path"] for c in self.calls]
+
+    def file_rows(self, path: str) -> list[tuple]:
+        import calendar as pycal
+
+        m = self._re.match("https://x/" + path)
+        y, mo, d, kind = int(m.group(2)), int(m.group(3)) + 1, m.group(4), m.group(5)
+        if kind == "min":
+            begin = datetime(y, mo, int(d), tzinfo=UTC)
+            n, step, fn = 1440, 60, duka_minute
+        else:
+            begin = datetime(y, mo, 1, tzinfo=UTC)
+            n, step, fn = pycal.monthrange(y, mo)[1] * 24, 3600, duka_hour
+        t0 = int(begin.timestamp())
+        now = None if self.now is None else self.now().timestamp()
+        rows = []
+        for i in range(n):
+            o, c, low, h, v = fn(t0 + i * step, self.point)
+            if now is not None and t0 + i * step >= now:
+                v = 0.0
+            rows.append((i * step, o, c, low, h, v))
+        return rows
+
+    def __call__(self, req, timeout):
+        m = self._re.match(req.full_url)
+        assert m is not None, "偽の S3 のパスの形"
+        path = m.group(1)
+        with self._lock:
+            self.calls.append({"url": req.full_url, "path": path, "method": req.get_method(),
+                               "headers": dict(req.header_items()), "timeout": timeout, "data": req.data})
+        if self.block is not None:
+            self.block.wait(5)
+        err = self.error.get(path) if isinstance(self.error, dict) else self.error
+        if err is not None:
+            raise err
+        if path in self.missing:
+            return FakeResponse(404, b"")
+        status = self.status.get(path, 200)
+        if path in self.body:
+            payload = self.body[path]
+        else:
+            now = None if self.now is None else self.now().timestamp()
+            key = (path, now, self.point)
+            payload = _DUKA_FILES.get(key)
+            if payload is None:
+                payload = _DUKA_FILES[key] = bi5(self.file_rows(path))
+        return FakeResponse(status, payload, self.on_read)
+
+
+class FakeIndexOpen:
+    """指数の足の偽の送信: POST は Hyperliquid の偽物、GET は Dukascopy の偽物へ"""
+
+    def __init__(self, hyperliquid=None, dukascopy=None):
+        self.hyperliquid, self.dukascopy = hyperliquid, dukascopy
+
+    @property
+    def calls(self) -> list[dict]:
+        return [*(self.hyperliquid.calls if self.hyperliquid else []),
+                *(self.dukascopy.calls if self.dukascopy else [])]
+
+    def __call__(self, req, timeout):
+        target = self.hyperliquid if req.get_method() == "POST" else self.dukascopy
+        assert target is not None, req.get_method()
+        return target(req, timeout)

@@ -28,6 +28,7 @@ from . import atm_iv, bq, http_out, jscc, option_bars
 from . import calendar as cal_mod
 from . import settings as st
 from .atm_iv import AtmIvRequest
+from .dukascopy import DukascopyFetcher
 from .hyperliquid import HyperliquidFetcher
 from .service import (
     CalendarFileService,
@@ -165,6 +166,10 @@ PARTS: dict[str, dict[str, PartBuilder]] = {
         # 公開の取得元の日経225 の値（#449・ADR-0016）。カレンダーは calendar の領域の部品から
         "hyperliquid": lambda s: IndexBarsService(HyperliquidFetcher(s.index_open, s.monotonic), "hyperliquid",
                                                   s.calendar_reader(), s.clock, s.monotonic),
+        # Dukascopy の公式の S3（Requester Pays。#450・ADR-0016 決定 7）。資格情報は環境変数の 3 つだけ
+        "dukascopy": lambda s: IndexBarsService(
+            DukascopyFetcher(s.cfg.aws_credentials, s.index_open, s.clock, s.monotonic), "dukascopy",
+            s.calendar_reader(), s.clock, s.monotonic),
         "none": lambda s: NoSource(),
     },
 }

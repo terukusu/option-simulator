@@ -613,8 +613,9 @@ class IndexBarsService:
     取引時間の窓・取引日・限月の規則で整え（index_bars.py）、/api/option_bars は 503（no_source）。取得元の
     名前を持たない。
 
-    fetcher: step_seconds(tf)・available_bars・fetch(tf, start, end)（hyperliquid.HyperliquidFetcher など。失敗は
-    http_out.OutboundError）。source: ログの理由の符号の頭（"hyperliquid" → hyperliquid_timeout など）。
+    fetcher: step_seconds(tf)・available_bars・fetch(tf, start, end, cal=取引カレンダー)
+    （hyperliquid.HyperliquidFetcher・dukascopy.DukascopyFetcher。失敗は http_out.OutboundError）。
+    source: ログの理由の符号の頭（"hyperliquid" → hyperliquid_timeout など）。
     calendar: () -> Calendar（calendar の領域の部品。読めなければ Unavailable("calendar")。送る前に読む）。
     キャッシュは FutureBarsService と同じ（キー = (tf, start, end)、確定した範囲 24 時間・それ以外 300 秒、
     ATM_IV_CACHE_SIZE 件 + single-flight。失敗はキャッシュしない）"""
@@ -642,7 +643,7 @@ class IndexBarsService:
         raw: list[dict] = []
         if rng is not None:  # 取得元に無い範囲（直近の本数の外・カレンダーの前）は送らずに 200 の空の足
             try:
-                raw = self.fetcher.fetch(req.tf, *rng)
+                raw = self.fetcher.fetch(req.tf, *rng, cal=cal)
             except OutboundError as e:
                 raise Unavailable(f"{self.source}_{e.reason}") from None
         got = index_bars.build(req, now, raw, step, cal, rng[0] if rng is not None else req.start)
