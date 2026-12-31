@@ -164,3 +164,39 @@ def test_quotes_board_with_jscc_bigquery():
     assert cfg.project == "example-project"
     with pytest.raises(RuntimeError):
         st.from_env(base)
+
+
+# ---- 足の領域の指数の足（#449・ADR-0016 決定 4） ----
+
+INDEX_NEEDS_CALENDAR = "DATA_SOURCE_BARS=hyperliquid には取引カレンダー（DATA_SOURCE_CALENDAR=bigquery / file）が必要"
+
+
+@pytest.mark.parametrize("environ", [
+    # calendar を明示で none
+    {"GCP_PROJECT": "example-project", "DATA_SOURCE_CALENDAR": "none", "DATA_SOURCE_BARS": "hyperliquid"},
+    # DATA_SOURCE=file の既定（calendar = none）
+    {"DATA_SOURCE": "file", "CHAIN_FILE": "/x/c.json", "DATA_SOURCE_BARS": "hyperliquid"},
+])
+def test_index_bars_need_calendar(environ):
+    with pytest.raises(ValueError) as e:
+        st.from_env(environ)
+    assert str(e.value) == INDEX_NEEDS_CALENDAR
+
+
+def test_index_bars_without_gcp():
+    # ADR-0016 決定 4 の例（GCP なし）: GCP_PROJECT が要らない
+    cfg = st.from_env({"DATA_SOURCE": "file", "CHAIN_FILE": "../fixtures/synthetic/latest.json",
+                       "DATA_SOURCE_CALENDAR": "file", "CALENDAR_FILE": "../data/calendar/calendar.json",
+                       "DATA_SOURCE_BARS": "hyperliquid"})
+    assert cfg.project == ""
+    assert cfg.sources() == {"chain": "file", "calendar": "file", "iv": "none", "daily": "none",
+                             "bars": "hyperliquid", "jscc": "none"}
+    # calendar が bigquery（既定）なら GCP_PROJECT が要る（カレンダーを BigQuery から読む）
+    assert st.from_env(env(DATA_SOURCE_BARS="hyperliquid")).sources()["bars"] == "hyperliquid"
+    with pytest.raises(RuntimeError):
+        st.from_env({"DATA_SOURCE_BARS": "hyperliquid"})
+
+
+def test_index_bar_kinds_are_bars_kinds():
+    assert set(st.INDEX_BAR_KINDS) <= set(st.DOMAIN_KINDS["bars"]) - {"bigquery", "none"}
+    assert st.DOMAIN_KINDS["bars"] == ("bigquery", "hyperliquid", "none")

@@ -309,9 +309,12 @@ DOMAIN_KINDS: dict[str, tuple[str, ...]] = {
     "calendar": ("bigquery", "file", "none"),
     "iv": ("bigquery", "none"),
     "daily": ("bigquery", "none"),
-    "bars": ("bigquery", "none"),
+    "bars": ("bigquery", "hyperliquid", "none"),
     "jscc": ("bigquery", "none"),
 }
+# 足の領域の指数の足（公開の取得元の日経225 の値。#449・docs/adr-0016-index-bars-public-sources.md）。取引時間の窓・
+# 取引日・限月に取引カレンダーが要るので、calendar の領域が none なら起動時に止める
+INDEX_BAR_KINDS = ("hyperliquid",)
 # DATA_SOURCE の値 → 6 領域の値（領域の環境変数が無いときの既定。今の DATA_SOURCE と同じ応答になる対応）
 LEGACY_DOMAINS: dict[str, dict[str, str]] = {
     "bigquery": dict.fromkeys(DOMAINS, "bigquery"),
@@ -378,6 +381,10 @@ class Settings:
             raise ValueError(f"{chain_var}=quotes には QUOTES_FILE と CALENDAR_FILE が必要")
         if src["calendar"] == "file" and self.calendar_file is None:
             raise ValueError(f"{cal_var}=file には CALENDAR_FILE が必要")
+        if src["bars"] in INDEX_BAR_KINDS and src["calendar"] == "none":
+            # 値は許される値の表から来たもの（入力値の反射ではない）
+            raise ValueError(f"DATA_SOURCE_BARS={src['bars']} には取引カレンダー"
+                             "（DATA_SOURCE_CALENDAR=bigquery / file）が必要")
 
 
 def from_env(env=None) -> Settings:

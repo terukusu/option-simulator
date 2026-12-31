@@ -49,6 +49,19 @@ describe('validateSourcesJson', () => {
     expect(v.jscc.kind).toBe('bigquery');
   });
 
+  it('足の供給元 hyperliquid（#449）を読む（足の領域だけ。ほかの領域では unknown）', () => {
+    const v = validateSourcesJson({
+      schema_version: 1,
+      domains: {
+        ...ALL_BIGQUERY.domains,
+        bars: { kind: 'hyperliquid', since: null },
+        iv: { kind: 'hyperliquid', since: null },
+      },
+    });
+    expect(v.bars).toEqual({ kind: 'hyperliquid', since: null });
+    expect(v.iv).toEqual({ kind: 'unknown', since: null });
+  });
+
   it('知らない kind・領域に許されない kind・欠け → その領域だけ unknown', () => {
     const { iv: _iv, ...rest } = ALL_BIGQUERY.domains;
     const v = validateSourcesJson({

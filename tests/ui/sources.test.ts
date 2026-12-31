@@ -221,6 +221,7 @@ describe('sourceRows（ポップオーバーの「供給元」6 行）', () => {
   it('sourceNameText は内部の識別子を出さない', () => {
     expect(sourceNameText('bigquery', null)).toBe('optionchan');
     expect(sourceNameText('unknown', null)).toBe('不明');
+    expect(sourceNameText('hyperliquid', null)).toBe('Hyperliquid（日経225 の値）');
   });
 });
 

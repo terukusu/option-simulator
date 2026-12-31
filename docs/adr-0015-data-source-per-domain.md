@@ -39,4 +39,4 @@
 ## 追記（2026-12-31・#448）
 
 - 領域 `bars` の値に `hyperliquid`・`dukascopy`（公開の取得元の日経225 の値 = 指数の足。`future_bars` だけ）が増えた（[ADR-0016](adr-0016-index-bars-public-sources.md)）。`DATA_SOURCE`（一括の値）は増やさず `DATA_SOURCE_BARS` でだけ選ぶので、`BUILDERS` の経路と本番は変わらない
-- この 2 つの部品は `calendar` の領域のカレンダーを読む（領域どうしの依存はこれが初めて）。calendar `none` とは組めず起動時に止める。組み合わせのテストは起動できる組だけを回す（実装は #449）
+- この 2 つの部品は `calendar` の領域のカレンダーを読む（領域どうしの依存はこれが初めて）。calendar `none` とは組めず起動時に止める。組み合わせのテストは起動できる組だけを回す（#449 で実装）

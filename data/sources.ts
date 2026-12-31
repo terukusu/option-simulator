@@ -16,8 +16,8 @@ import { isIsoDate } from './calendar';
 export const DOMAIN_IDS = ['chain', 'calendar', 'iv', 'daily', 'bars', 'jscc'] as const;
 export type DomainId = (typeof DOMAIN_IDS)[number];
 
-/** API の kind（unknown = 読めない・知らない値） */
-export type SourceKind = 'bigquery' | 'file' | 'quotes' | 'none' | 'unknown';
+/** API の kind（unknown = 読めない・知らない値。hyperliquid = 公開の取得元の日経225 の値の足。#449・ADR-0016） */
+export type SourceKind = 'bigquery' | 'file' | 'quotes' | 'hyperliquid' | 'none' | 'unknown';
 
 /**
  * 画面での名乗り（API の kind + ブラウザが読んだ出どころ: dev の合成・ファイル選択の板・同梱のカレンダー・JSCC の清算値段から
@@ -39,7 +39,7 @@ const DOMAIN_KINDS: Readonly<Record<DomainId, readonly SourceKind[]>> = {
   calendar: ['bigquery', 'file', 'none'],
   iv: ['bigquery', 'none'],
   daily: ['bigquery', 'none'],
-  bars: ['bigquery', 'none'],
+  bars: ['bigquery', 'hyperliquid', 'none'],
   jscc: ['bigquery', 'none'],
 };
 

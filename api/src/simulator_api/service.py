@@ -34,6 +34,8 @@ runner: (name, params) -> 行（dict）のリスト。name は sql/<name>.sql、
   JST の日。今日の succeeded を選べたら JSCC_RUNS_TTL_SECONDS、それ以外 JSCC_RUNS_MISS_TTL_SECONDS = 今日の取り込みを
   待つ）・板（キー = (基準日, run_id, カレンダーの版)。使えない板も「不採用」として持つ。LRU SETTLEMENT_CACHE_SIZE 件）
   + single-flight。カレンダーは ChainService と同じキャッシュ。file・quotes・none は 503（no_source）
+- 足の領域の指数の足（#449・ADR-0016）: IndexBarsService。公開の取得元（hyperliquid.py）から読んだ足を index_bars.py で
+  整える。キャッシュは FutureBarsService と同じ形。カレンダーは calendar の領域の部品から読む。銘柄の推移は 503
 """
 
 import concurrent.futures
@@ -46,11 +48,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import atm_daily, atm_iv, chain, future_bars, jscc, option_bars, quotes, settlement, usable
+from . import atm_daily, atm_iv, chain, future_bars, index_bars, jscc, option_bars, quotes, settlement, usable
 from . import calendar as cal_mod
 from . import settings as st
 from .atm_iv import AtmIvRequest
 from .cache import ExpiringLRUCache, LRUCache, TTLCache
+from .http_out import OutboundError
 from .log import log
 
 ONE_SECOND = timedelta(seconds=1)
@@ -161,6 +164,10 @@ class ChainService:
                 raise
             log("WARNING", "calendar_stale", error_type=type(e).__name__)
             return stale
+
+    def load_calendar(self) -> cal_mod.Calendar:
+        """取引カレンダー（同じキャッシュ。古い版の扱いも同じ）。足の領域の指数の足（IndexBarsService。#449）が読む"""
+        return self._calendar_value(_Budget(self.monotonic))
 
     def calendar(self) -> Payload:
         cal = self._calendar_value(_Budget(self.monotonic))
@@ -599,6 +606,73 @@ class FutureBarsService:
 class _FutureBarsPayload(Payload):
     bars: int = 0
     mismatch: int = 0
+
+
+class IndexBarsService:
+    """足の領域の指数の足（公開の取得元の日経225 の値。#449・ADR-0016）: /api/future_bars は取得元から読んだ足を
+    取引時間の窓・取引日・限月の規則で整え（index_bars.py）、/api/option_bars は 503（no_source）。取得元の
+    名前を持たない。
+
+    fetcher: step_seconds(tf)・available_bars・fetch(tf, start, end)（hyperliquid.HyperliquidFetcher など。失敗は
+    http_out.OutboundError）。source: ログの理由の符号の頭（"hyperliquid" → hyperliquid_timeout など）。
+    calendar: () -> Calendar（calendar の領域の部品。読めなければ Unavailable("calendar")。送る前に読む）。
+    キャッシュは FutureBarsService と同じ（キー = (tf, start, end)、確定した範囲 24 時間・それ以外 300 秒、
+    ATM_IV_CACHE_SIZE 件 + single-flight。失敗はキャッシュしない）"""
+
+    def __init__(self, fetcher, source: str, calendar, clock, monotonic=time.monotonic):
+        self.fetcher = fetcher
+        self.source = source
+        self._calendar = calendar
+        self.clock = clock
+        self.monotonic = monotonic
+        self._cache = ExpiringLRUCache(st.ATM_IV_CACHE_SIZE, monotonic)
+
+    def _load(self, req: atm_iv.AtmIvRequest, now: datetime) -> Payload:
+        try:
+            cal = self._calendar()
+        except Exception as e:
+            # 型だけ（本文・文言は出さない）。BigQuery の失敗か形の誤りかを運用で追う
+            log("WARNING", "index_bars_calendar_failed", source=self.source, error_type=type(e).__name__)
+            raise Unavailable("calendar") from None
+        start_limit = index_bars.cal_start(cal)
+        if start_limit is None:
+            raise Unavailable("calendar")
+        step = self.fetcher.step_seconds(req.tf)
+        rng = index_bars.send_range(req, now, step, start_limit, self.fetcher.available_bars)
+        raw: list[dict] = []
+        if rng is not None:  # 取得元に無い範囲（直近の本数の外・カレンダーの前）は送らずに 200 の空の足
+            try:
+                raw = self.fetcher.fetch(req.tf, *rng)
+            except OutboundError as e:
+                raise Unavailable(f"{self.source}_{e.reason}") from None
+        got = index_bars.build(req, now, raw, step, cal, rng[0] if rng is not None else req.start)
+        body, gz = _encode(index_bars.index_bars_json(req, now, got.bars, got.last_at))
+        return _IndexBarsPayload(body, gz, None, bars=len(got.bars), dropped=got.dropped)
+
+    def future_bars(self, req: atm_iv.AtmIvRequest) -> Payload:
+        started = self.monotonic()
+        now = self.clock()
+        loaded = []
+
+        def load():
+            loaded.append(1)
+            return self._load(req, now)
+
+        ttl = st.ATM_IV_SETTLED_TTL_SECONDS if atm_iv.is_settled(req, now) else st.ATM_IV_TTL_SECONDS
+        payload = self._cache.get((req.tf, req.start, req.end), load, ttl)
+        log("INFO", "index_bars_served", source=self.source, tf=req.tf, days=(req.end - req.start).days,
+            bars=payload.bars, dropped=payload.dropped, cache="miss" if loaded else "hit",
+            elapsed_ms=round((self.monotonic() - started) * 1000))
+        return payload
+
+    def option_bars(self, req) -> Payload:
+        raise Unavailable("no_source")  # 銘柄の推移は公開の取得元に無い
+
+
+@dataclass(frozen=True)
+class _IndexBarsPayload(Payload):
+    bars: int = 0
+    dropped: int = 0
 
 
 class OptionBarsService:
