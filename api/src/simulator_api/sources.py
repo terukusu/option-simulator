@@ -24,14 +24,17 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
-from . import atm_iv, bq, jscc, option_bars
+from . import atm_iv, bq, http_out, jscc, option_bars
+from . import calendar as cal_mod
 from . import settings as st
 from .atm_iv import AtmIvRequest
+from .hyperliquid import HyperliquidFetcher
 from .service import (
     CalendarFileService,
     ChainResult,
     ChainService,
     FileChainService,
+    IndexBarsService,
     NoSource,
     Payload,
     QuotesFileService,
@@ -119,14 +122,25 @@ DOMAIN_METHODS: dict[str, tuple[str, ...]] = {
 class _Shared:
     """Composite を作る間だけの共有の部品（bigquery の ChainService は最初に要った時に 1 回だけ作る）"""
 
-    def __init__(self, cfg: st.Settings, runner, clock, monotonic):
+    def __init__(self, cfg: st.Settings, runner, clock, monotonic, index_open=None):
         self.cfg, self.runner, self.clock, self.monotonic = cfg, runner, clock, monotonic
+        self.index_open = index_open or http_out.default_open  # 指数の足の送信（テストは偽物）
         self._bq: DataSource | None = None
 
     def bigquery(self) -> DataSource:
         if self._bq is None:
             self._bq = _bigquery(self.cfg, self.runner, self.clock, self.monotonic)
         return self._bq
+
+    def calendar_reader(self) -> Callable[[], cal_mod.Calendar]:
+        """calendar の領域の部品から取引カレンダーを読む関数（指数の足の窓・取引日・限月。#449）。bigquery は
+        ChainService のキャッシュを共有、file は CALENDAR_FILE を要求ごとに読む。none は起動時に止まる（Settings）"""
+        kind = self.cfg.sources()["calendar"]
+        if kind == "bigquery":
+            return self.bigquery().load_calendar
+        if kind == "file":
+            return CalendarFileService(self.cfg.calendar_file).load
+        raise ValueError("指数の足には取引カレンダーが必要")
 
 
 PartBuilder = Callable[[_Shared], object]
@@ -145,7 +159,14 @@ PARTS: dict[str, dict[str, PartBuilder]] = {
         "file": lambda s: CalendarFileService(s.cfg.calendar_file),
         "none": lambda s: NoSource(),
     },
-    **{d: {"bigquery": lambda s: s.bigquery(), "none": lambda s: NoSource()} for d in ("iv", "daily", "bars", "jscc")},
+    **{d: {"bigquery": lambda s: s.bigquery(), "none": lambda s: NoSource()} for d in ("iv", "daily", "jscc")},
+    "bars": {
+        "bigquery": lambda s: s.bigquery(),
+        # 公開の取得元の日経225 の値（#449・ADR-0016）。カレンダーは calendar の領域の部品から
+        "hyperliquid": lambda s: IndexBarsService(HyperliquidFetcher(s.index_open, s.monotonic), "hyperliquid",
+                                                  s.calendar_reader(), s.clock, s.monotonic),
+        "none": lambda s: NoSource(),
+    },
 }
 
 
@@ -183,8 +204,9 @@ class Composite:
         return self.parts["jscc"].settlement_chain()
 
 
-def build(cfg: st.Settings, runner=None, clock=None, monotonic=None) -> DataSource:
-    """設定の供給元を作る。runner は bigquery の偽の runner（テスト用。省略時は設定の BigQuery）"""
+def build(cfg: st.Settings, runner=None, clock=None, monotonic=None, index_open=None) -> DataSource:
+    """設定の供給元を作る。runner は bigquery の偽の runner（テスト用。省略時は設定の BigQuery）。index_open は指数の
+    足の送信（http_out.default_open と同じ形の偽物。テスト用。省略時は本物）"""
     monotonic = monotonic or time.monotonic
     if not cfg.domain_overrides:
         # 領域の上書きが無い = 今の一括の値（本番の経路）
@@ -192,7 +214,7 @@ def build(cfg: st.Settings, runner=None, clock=None, monotonic=None) -> DataSour
         if builder is None:
             raise ValueError("未知の DATA_SOURCE")
         return builder(cfg, runner, clock, monotonic)
-    shared = _Shared(cfg, runner, clock, monotonic)
+    shared = _Shared(cfg, runner, clock, monotonic, index_open)
     return Composite({d: PARTS[d][kind](shared) for d, kind in cfg.sources().items()})
 
 

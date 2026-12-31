@@ -6,7 +6,8 @@
 - GET /api/atm_daily: 日次の値（表 atm_cm_iv の日中の終値の iv30・1 / 2 限月のフォワードと ATM IV（#307）。確定した日
   だけ。atm_daily.py。#152）。パラメータは読まない
 - GET /api/future_bars?tf=<1m|1h|1d>[&start=&end=]: 先物推移（future_price_latest の現在値の足と限月。future_bars.py。
-  要求・Cache-Control は /api/atm_iv と同じ。#190）
+  要求・Cache-Control は /api/atm_iv と同じ。#190）。DATA_SOURCE_BARS=hyperliquid は公開の取得元の日経225 の値の足
+  （instrument: "index" 付き。index_bars.py・hyperliquid.py。#449）
 - GET /api/option_bars?ltd=<YYYY-MM-DD>&k=<整数>&type=<call|put>&tf=<1h|1d>: 銘柄の推移（表 option_price_hourly の
   1 時間足と日足。option_bars.py。#319）。4 つとも必須
 - GET /api/jscc_scenarios?date=<YYYY-MM-DD>&i=<銘柄>…: 基準日の JSCC の VaR パラメータ（要求の銘柄のシナリオの値・並び・
@@ -119,10 +120,12 @@ def _ai_relay(ai_cfg: st.AiSettings, gateway, store, registry, clock, monotonic)
 
 
 def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None = None,
-               ai_cfg: st.AiSettings | None = None, ai_gateway=None, ai_store=None, ai_registry=None) -> Flask:
+               ai_cfg: st.AiSettings | None = None, ai_gateway=None, ai_store=None, ai_registry=None,
+               index_open=None) -> Flask:
     """runner: (name, params) -> rows（省略時は設定の BigQuery）。clock: 現在時刻、monotonic: 単調時計（テスト用）。
     cfg: 設定（省略時は環境変数）。ai_cfg: AI の設定（省略時は環境変数）。ai_gateway: 送信先、
-    ai_store: 日の計上の置き場所、ai_registry: ツールの登録（テスト用。省略時は設定から）"""
+    ai_store: 日の計上の置き場所、ai_registry: ツールの登録（テスト用。省略時は設定から）。index_open: 指数の足の送信
+    （DATA_SOURCE_BARS=hyperliquid。http_out.default_open と同じ形の偽物。テスト用。省略時は本物）"""
     app = Flask(__name__, static_folder=None)
     if cfg is None:
         cfg = st.from_env()
@@ -130,7 +133,7 @@ def create_app(runner=None, clock=None, monotonic=None, cfg: st.Settings | None 
         ai_cfg = st.ai_from_env()
     clock = clock or _now
     # 供給元（DATA_SOURCE・DATA_SOURCE_<領域> → 実装の表は sources.py。#154・#412）
-    service = sources.build(cfg, runner, clock, monotonic or time.monotonic)
+    service = sources.build(cfg, runner, clock, monotonic or time.monotonic, index_open)
     # 領域ごとの名乗り（設定から 1 回だけ作る。ETag なし）
     sources_payload = sources.sources_payload(cfg)
     # 解決した 6 領域の値（種類だけ。パス・プロジェクトは出さない）

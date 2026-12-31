@@ -614,6 +614,94 @@ def test_future_bars_file_and_quotes_are_503(tmp_path, source):
     assert client.get("/api/future_bars?tf=5m").status_code == 400
 
 
+def test_future_bars_bigquery_has_no_instrument():
+    # ADR-0016 決定 3: bigquery の応答には instrument を足さない（今と同じバイト）
+    client, _, _ = make(world=fut_world())
+    assert "instrument" not in client.get("/api/future_bars?tf=1h").get_json()
+
+
+# ---- /api/future_bars の指数の足（#449・ADR-0016 決定 3・6。偽の送信で外へつながない） ----
+
+INDEX_NOW = jst(2026, 10, 13, 21, 46)  # make() の時計と同じ（架空の火曜の夜間）
+M_RE = re.compile(r"^\d{4}-(03|06|09|12)$")
+
+
+def index_app(fake, tmp_path):
+    from conftest import REPO_ROOT
+
+    f = tmp_path / "chain.json"
+    f.write_text(json.dumps(load_fixture("latest")), encoding="utf-8")
+    cfg = st.Settings(data_source="file", chain_file=f, calendar_file=REPO_ROOT / "data" / "calendar" / "calendar.json",
+                      domain_overrides=(("calendar", "file"), ("bars", "hyperliquid")))
+    clock = Clock(INDEX_NOW)
+    app = create_app(clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings(), index_open=fake)
+    return app.test_client()
+
+
+@pytest.mark.parametrize("tf", ["1m", "1h", "1d"])
+def test_index_bars_ok(tmp_path, tf):
+    from support import FakeHyperliquid
+
+    fake = FakeHyperliquid(now=lambda: INDEX_NOW)
+    client = index_app(fake, tmp_path)
+    res = client.get(f"/api/future_bars?tf={tf}")
+    assert res.status_code == 200
+    assert res.headers["Content-Type"] == "application/json; charset=utf-8"
+    assert res.headers["Cache-Control"] == "private, max-age=60"
+    body = res.get_json()
+    assert set(body) == {"schema_version", "tf", "start", "end", "last_at", "bars", "instrument"}
+    assert body["instrument"] == "index" and body["tf"] == tf and body["bars"]
+    assert all(set(b) == {"t", "o", "h", "l", "c", "m"} and M_RE.match(b["m"]) for b in body["bars"])
+    assert client.get(f"/api/future_bars?tf={tf}").get_data() == res.get_data()
+    assert len(fake.calls) == 1  # 2 回目はキャッシュ
+    assert fake.calls[0]["body"]["req"]["interval"] == {"1m": "1m", "1h": "1h", "1d": "4h"}[tf]
+
+
+def test_index_option_bars_is_503(tmp_path, capsys):
+    from support import FakeHyperliquid
+
+    fake = FakeHyperliquid()
+    client = index_app(fake, tmp_path)
+    res = client.get("/api/option_bars?ltd=2026-11-12&k=30000&type=put&tf=1h")
+    assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+    rec = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"unavailable"' in line][-1]
+    assert rec["endpoint"] == "option_bars" and rec["code"] == "no_source"
+    assert fake.calls == []
+
+
+SECRET = "boom https://api.hyperliquid.xyz/info?token=abc user@example.com"
+
+
+@pytest.mark.parametrize("kind,code", [
+    ("refused", "hyperliquid_unreachable"),
+    ("http", "hyperliquid_status"),
+    ("shape", "hyperliquid_shape"),
+    ("html", "hyperliquid_shape"),
+])
+def test_index_bars_failure_is_503_without_details(tmp_path, capsys, kind, code):
+    import urllib.error
+
+    from support import FakeHyperliquid
+
+    fake = {
+        "refused": FakeHyperliquid(error=urllib.error.URLError(ConnectionRefusedError(111, SECRET))),
+        "http": FakeHyperliquid(error=urllib.error.HTTPError(SECRET, 500, SECRET, {}, None)),
+        "shape": FakeHyperliquid(now=lambda: INDEX_NOW, transform=lambda cs: [{**cs[0], "s": SECRET}, *cs[1:]]),
+        "html": FakeHyperliquid(body=SECRET.encode()),
+    }[kind]
+    client = index_app(fake, tmp_path)
+    res = client.get("/api/future_bars?tf=1h")
+    assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}
+    out = capsys.readouterr().out
+    for word in ("boom", "hyperliquid.xyz", "token", "example.com", "candleSnapshot", "JP225"):
+        assert word not in out, word
+    rec = [r for r in map(json.loads, out.splitlines()) if r.get("event") == "unavailable"][-1]
+    assert rec["endpoint"] == "future_bars" and rec["code"] == code
+    # 失敗はキャッシュしない
+    assert client.get("/api/future_bars?tf=1h").status_code == 503
+    assert len(fake.calls) == 2
+
+
 # ---- /api/atm_daily（#152 A5） ----
 
 def daily_world():

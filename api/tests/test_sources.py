@@ -1,5 +1,6 @@
 """供給元の口（sources.py。#154）: DATA_SOURCE の値 → 実装の表が 1 か所にあり、どの供給元も同じ口を持つ。
-領域ごとの供給元（#412）: どの組み合わせでも 8 本が応答し、一括の値と同じ応答を返し、runner は 1 つ。"""
+領域ごとの供給元（#412）: どの起動できる組み合わせでも 9 本が応答し、一括の値と同じ応答を返し、runner は 1 つ。
+足の領域の指数の足（#449）: 偽の送信（support.FakeHyperliquid）で外へつながない。"""
 
 import inspect
 import itertools
@@ -11,6 +12,7 @@ import pytest
 from conftest import REPO_ROOT
 from support import (
     Clock,
+    FakeHyperliquid,
     FakeRunner,
     World,
     cm_daily_row,
@@ -128,10 +130,12 @@ def settings(files, data_source="bigquery", overrides=()) -> st.Settings:
                        **files)
 
 
-def app_for(cfg: st.Settings, w: World | None = None):
+def app_for(cfg: st.Settings, w: World | None = None, index_open=None):
     clock = Clock(NOW)
     runner = FakeRunner(w or world())
-    app = create_app(runner=runner, clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings())
+    index_open = index_open or FakeHyperliquid(now=clock)  # 指数の足の偽の送信（外へつながない）
+    app = create_app(runner=runner, clock=clock, monotonic=clock.monotonic, cfg=cfg, ai_cfg=st.AiSettings(),
+                     index_open=index_open)
     return app.test_client(), runner
 
 
@@ -159,11 +163,25 @@ def test_calendar_file_part_has_calendar():
     assert len(inspect.signature(CalendarFileService.calendar).parameters) == len(want)
 
 
-COMBOS = list(itertools.product(*(st.DOMAIN_KINDS[d] for d in st.DOMAINS)))
+def startable(combo) -> bool:
+    """起動できる組（指数の足は取引カレンダーが要る = calendar none × bars hyperliquid は起動時に止まる。#449）"""
+    kinds = dict(zip(st.DOMAINS, combo, strict=True))
+    return not (kinds["calendar"] == "none" and kinds["bars"] in st.INDEX_BAR_KINDS)
+
+
+ALL_COMBOS = list(itertools.product(*(st.DOMAIN_KINDS[d] for d in st.DOMAINS)))
+COMBOS = [c for c in ALL_COMBOS if startable(c)]
 
 
 def test_combinations_count():
-    assert len(COMBOS) == 4 * 3 * 2 ** 4 == 192
+    # chain 4 × calendar 3 × iv・daily・jscc 2^3 × bars 3 = 288 から
+    # calendar none × bars hyperliquid の 4 × 2^3 = 32 を除く
+    assert len(ALL_COMBOS) == 4 * 3 * 2 ** 3 * 3 == 288
+    assert len(COMBOS) == 288 - 4 * 2 ** 3 == 256
+    for combo in ALL_COMBOS:
+        if not startable(combo):
+            with pytest.raises(ValueError):
+                st.Settings(project="example-project", domain_overrides=tuple(zip(st.DOMAINS, combo, strict=True)))
 
 
 @pytest.mark.parametrize("combo", COMBOS, ids=["-".join(c) for c in COMBOS])
@@ -186,10 +204,15 @@ def test_every_combination_answers(files, combo):
                 assert obj["status"] == "unavailable" and obj["reason"] == "no_source", url
             else:
                 assert obj["status"] == "ok", url  # 合成の 4 表・当て直しの行がある
-        elif kinds[domain] == "none":
+        elif kinds[domain] == "none" or (url.startswith("/api/option_bars") and kinds[domain] == "hyperliquid"):
+            # 銘柄の推移は公開の取得元に無い（#449）
             assert res.status_code == 503 and res.get_json() == {"error": "unavailable"}, url
         else:
             assert res.status_code == 200, (url, kinds[domain])
+            if url.startswith("/api/future_bars"):
+                obj = res.get_json()
+                assert obj["bars"], (url, combo)
+                assert ("instrument" in obj) is (kinds[domain] == "hyperliquid"), url
 
 
 def snapshot(client) -> list[tuple]:
@@ -352,3 +375,29 @@ def gzip_free(client, url) -> bytes:
     res = client.get(url)
     assert res.status_code == 200 and res.headers.get("Content-Encoding") is None, url
     return res.get_data()
+
+
+# ---- 足の領域の指数の足（#449・ADR-0016） ----
+
+def test_sources_json_index_bars(files):
+    cfg = settings(files, "file", (("calendar", "file"), ("bars", "hyperliquid")))
+    obj = sources.sources_json(cfg)
+    assert obj["domains"]["bars"] == {"kind": "hyperliquid", "since": None}
+    client, _ = app_for(cfg)
+    assert client.get("/api/sources").get_json()["domains"]["bars"] == {"kind": "hyperliquid", "since": None}
+
+
+@pytest.mark.parametrize("calendar", ["bigquery", "file"])
+def test_index_bars_read_calendar_from_calendar_domain(files, calendar):
+    """カレンダーは calendar の領域の部品から読む（bigquery は ChainService のキャッシュを共有。file は BigQuery を
+    読まない）"""
+    cfg = settings(files, "file", (("calendar", calendar), ("bars", "hyperliquid")))
+    fake = FakeHyperliquid(now=Clock(NOW))
+    client, runner = app_for(cfg, index_open=fake)
+    assert client.get("/api/future_bars?tf=1h").status_code == 200
+    assert client.get("/api/calendar").status_code == 200
+    if calendar == "bigquery":
+        assert runner.names() == ["trading_calendar"]  # 足とカレンダーで 1 回だけ
+    else:
+        assert runner.names() == []
+    assert len(fake.calls) == 1

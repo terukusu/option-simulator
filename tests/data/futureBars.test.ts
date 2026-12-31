@@ -53,6 +53,15 @@ describe('validateFutureBarsJson', () => {
     ]);
   });
 
+  it('指数の足（instrument: "index"。#449・ADR-0016 決定 3）も今の検証に通り、足はキー無しの応答と同じ', () => {
+    const plain = validateFutureBarsJson(ok, '1h');
+    const index = validateFutureBarsJson({ ...ok, instrument: 'index' }, '1h');
+    expect(index.ok).toBe(true);
+    if (!index.ok || !plain.ok) return;
+    expect(index.value.bars).toEqual(plain.value.bars);
+    expect(index.value.lastAt).toBe(plain.value.lastAt);
+  });
+
   it('last_at が null・足が 0 本でも通る', () => {
     const r = validateFutureBarsJson({ ...ok, last_at: null, bars: [] }, '1h');
     expect(r.ok && r.value.lastAt === null && r.value.bars.length === 0).toBe(true);

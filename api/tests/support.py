@@ -741,3 +741,71 @@ def image_block(raw: bytes, media_type="image/png") -> dict:
 
 def attach_block(text="日付,数量\n2026-10-01,2\n", name="記録.csv", media_type="text/csv") -> dict:
     return {"type": "attachment_text", "name": name, "media_type": media_type, "text": text}
+
+
+# ---- 指数の足の偽の送信（#449。http_out.default_open と同じ形。外へはつながない。値は架空） ----
+
+class FakeResponse:
+    """urllib の応答の代わり（status と read1。文脈管理子）。read: 1 回の read1 の後に呼ぶ関数（遅い応答の再現）"""
+
+    def __init__(self, status: int, body: bytes, on_read=None):
+        import io
+
+        self.status = status
+        self._buf = io.BytesIO(body)
+        self._on_read = on_read
+
+    def read1(self, n: int) -> bytes:
+        chunk = self._buf.read(min(n, 4096))
+        if self._on_read is not None:
+            self._on_read()
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeHyperliquid:
+    """candleSnapshot の偽物。要求の本文の startTime〜endTime（と now）から足の長さごとの合成の足（30,000 円前後の架空の
+    値）を返す。error（例外）・status・body（本文の差し替え）・transform（足の dict の並びを変える関数）・block（Event。
+    セットされるまで返さない）・on_read で失敗・形の誤り・遅延を再現する。calls に要求を記録する"""
+
+    STEPS = {"1m": 60, "1h": 3600, "4h": 4 * 3600}
+
+    def __init__(self, now=None, error=None, status=200, body=None, transform=None, block=None, on_read=None):
+        self.now, self.error, self.status, self.body = now, error, status, body
+        self.transform, self.block, self.on_read = transform, block, on_read
+        self.calls: list[dict] = []
+        self._lock = threading.Lock()
+
+    def candles(self, coin: str, interval: str, start_ms: int, end_ms: int) -> list[dict]:
+        step = self.STEPS[interval] * 1000
+        hi = end_ms if self.now is None else min(end_ms, int(self.now().timestamp() * 1000))
+        out, t = [], start_ms // step * step  # 始まりを含む足から（取得元と同じく 1 本前に始まりうる）
+        while t <= hi:
+            k = (t // step) % 40
+            o, c = 30000.0 + k * 5, 30000.0 + k * 5 + (10 if k % 2 else -10)
+            out.append({"t": t, "T": t + step - 1, "s": coin, "i": interval, "o": str(o), "c": str(c),
+                        "h": str(max(o, c) + 15), "l": str(min(o, c) - 15), "v": "1.5", "n": 3})
+            t += step
+        return out
+
+    def __call__(self, req, timeout):
+        body = json.loads(req.data)
+        with self._lock:
+            self.calls.append({"url": req.full_url, "method": req.get_method(), "headers": dict(req.header_items()),
+                               "body": body, "timeout": timeout})
+        if self.block is not None:
+            self.block.wait(5)
+        if self.error is not None:
+            raise self.error
+        if self.body is not None:
+            payload = self.body
+        else:
+            r = body["req"]
+            got = self.candles(r["coin"], r["interval"], r["startTime"], r["endTime"])
+            payload = json.dumps(self.transform(got) if self.transform else got).encode()
+        return FakeResponse(self.status, payload, self.on_read)

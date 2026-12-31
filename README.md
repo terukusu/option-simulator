@@ -307,6 +307,8 @@ uv run --locked ruff check
 uv run --locked pytest -q
 GCP_PROJECT=<PROJECT_ID> uv run --locked flask --app simulator_api.app run -p 8080   # ADC で BigQuery を読む（読み取りのみ）
 DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json uv run --locked flask --app simulator_api.app run -p 8080  # GCP なし
+DATA_SOURCE=file CHAIN_FILE=../fixtures/synthetic/latest.json DATA_SOURCE_CALENDAR=file CALENDAR_FILE=../data/calendar/calendar.json \
+  DATA_SOURCE_BARS=hyperliquid uv run --locked flask --app simulator_api.app run -p 8080  # GCP なし。日経225 の値の足を Hyperliquid の公開 API から
 ```
 
 `npm run dev` は `/api` を `127.0.0.1:8080`（手元の Flask）へ渡す（Vite の `server.proxy`）。
